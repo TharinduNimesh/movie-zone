@@ -239,16 +239,16 @@ function mediaDevPlugin() {
         configureServer: function (server) {
             var _this = this;
             server.middlewares.use('/api/media', function (req, res) { return __awaiter(_this, void 0, void 0, function () {
-                var parsed, segments, type_1, mediaId_1, season_1, episode_1, title, sources_1, subtitles_1, r2Base, rel, hlsUrl, head, _a, apiUrls, apiKey_1, settled, _i, settled_1, r, _b, _c, s, _d, _e, sub, cacheKey, cached, embedCandidates, extractM3u8FromEmbed, _loop_1, _f, embedCandidates_1, candidate, state_1, _g, getFlixHQMovieStream, getAnimeEpisodeStream, consumetRes, _h, hdrs_1, seenSubs_1, _j, oldest, _k;
+                var parsed, segments, type_1, mediaId_1, season_1, episode_1, title, sources_1, subtitles_1, r2Base, rel, hlsUrl, head, _a, apiUrls, apiKey_1, settled, _i, settled_1, r, _b, _c, s, _d, _e, sub, cacheKey, cached, embedCandidates, extractM3u8FromEmbed, _loop_1, _f, embedCandidates_1, candidate, state_1, _g, getFlixHQMovieStream, getFlixHQTvStream, getAnimeEpisodeStream, consumetRes, providerLabel_1, hdrs_1, seenSubs_1, _h, oldest, _j;
                 var _this = this;
-                var _l;
+                var _k, _l;
                 return __generator(this, function (_m) {
                     switch (_m.label) {
                         case 0:
                             res.setHeader('Content-Type', 'application/json; charset=utf-8');
                             _m.label = 1;
                         case 1:
-                            _m.trys.push([1, 22, , 23]);
+                            _m.trys.push([1, 24, , 25]);
                             parsed = new URL(req.url || '', 'http://localhost');
                             segments = parsed.pathname.split('/').filter(Boolean);
                             type_1 = segments[0];
@@ -352,7 +352,7 @@ function mediaDevPlugin() {
                             }
                             _m.label = 7;
                         case 7:
-                            if (!(sources_1.length === 0)) return [3 /*break*/, 21];
+                            if (!(sources_1.length === 0)) return [3 /*break*/, 23];
                             cacheKey = "".concat(type_1, ":").concat(mediaId_1, ":").concat(season_1 !== null && season_1 !== void 0 ? season_1 : 0, ":").concat(episode_1 !== null && episode_1 !== void 0 ? episode_1 : 0);
                             cached = extractedCache.get(cacheKey);
                             if (cached && cached.expiresAt > Date.now()) {
@@ -433,24 +433,31 @@ function mediaDevPlugin() {
                             _f++;
                             return [3 /*break*/, 9];
                         case 12:
-                            if (!(sources_1.length === 0 && title)) return [3 /*break*/, 20];
+                            if (!(sources_1.length === 0 && title)) return [3 /*break*/, 22];
                             _m.label = 13;
                         case 13:
-                            _m.trys.push([13, 19, , 20]);
+                            _m.trys.push([13, 21, , 22]);
                             return [4 /*yield*/, import('./providers/consumet.js')];
                         case 14:
-                            _g = (_m.sent()), getFlixHQMovieStream = _g.getFlixHQMovieStream, getAnimeEpisodeStream = _g.getAnimeEpisodeStream;
-                            if (!(type_1 === 'tv')) return [3 /*break*/, 16];
-                            return [4 /*yield*/, getAnimeEpisodeStream(title, Number(episode_1 || 1))];
+                            _g = (_m.sent()), getFlixHQMovieStream = _g.getFlixHQMovieStream, getFlixHQTvStream = _g.getFlixHQTvStream, getAnimeEpisodeStream = _g.getAnimeEpisodeStream;
+                            consumetRes = null;
+                            providerLabel_1 = 'FlixHQ';
+                            if (!(type_1 === 'tv')) return [3 /*break*/, 18];
+                            return [4 /*yield*/, getFlixHQTvStream(title, Number(season_1 || 1), Number(episode_1 || 1)).catch(function () { return null; })];
                         case 15:
-                            _h = _m.sent();
-                            return [3 /*break*/, 18];
-                        case 16: return [4 /*yield*/, getFlixHQMovieStream(title)];
-                        case 17:
-                            _h = _m.sent();
-                            _m.label = 18;
-                        case 18:
-                            consumetRes = _h;
+                            consumetRes = _m.sent();
+                            if (!!((_k = consumetRes === null || consumetRes === void 0 ? void 0 : consumetRes.sources) === null || _k === void 0 ? void 0 : _k.length)) return [3 /*break*/, 17];
+                            providerLabel_1 = 'HiAnime';
+                            return [4 /*yield*/, getAnimeEpisodeStream(title, Number(episode_1 || 1)).catch(function () { return null; })];
+                        case 16:
+                            consumetRes = _m.sent();
+                            _m.label = 17;
+                        case 17: return [3 /*break*/, 20];
+                        case 18: return [4 /*yield*/, getFlixHQMovieStream(title).catch(function () { return null; })];
+                        case 19:
+                            consumetRes = _m.sent();
+                            _m.label = 20;
+                        case 20:
                             if ((_l = consumetRes === null || consumetRes === void 0 ? void 0 : consumetRes.sources) === null || _l === void 0 ? void 0 : _l.length) {
                                 hdrs_1 = consumetRes.headers || {};
                                 consumetRes.sources.forEach(function (s, idx) {
@@ -460,7 +467,7 @@ function mediaDevPlugin() {
                                     var quality = s.quality || 'Auto';
                                     sources_1.push({
                                         id: "consumet-".concat(idx + 1),
-                                        label: "".concat(type_1 === 'tv' ? 'HiAnime' : 'FlixHQ', " ").concat(quality, " (").concat(format.toUpperCase(), ")"),
+                                        label: "".concat(providerLabel_1, " ").concat(quality, " (").concat(format.toUpperCase(), ")"),
                                         url: buildHlsProxyUrl(s.url, undefined, undefined, hdrs_1),
                                         format: format,
                                         quality: quality,
@@ -479,11 +486,11 @@ function mediaDevPlugin() {
                                     });
                                 });
                             }
-                            return [3 /*break*/, 20];
-                        case 19:
-                            _j = _m.sent();
-                            return [3 /*break*/, 20];
-                        case 20:
+                            return [3 /*break*/, 22];
+                        case 21:
+                            _h = _m.sent();
+                            return [3 /*break*/, 22];
+                        case 22:
                             if (sources_1.length > 0) {
                                 if (extractedCache.size >= 30) {
                                     oldest = extractedCache.keys().next().value;
@@ -496,15 +503,15 @@ function mediaDevPlugin() {
                                     expiresAt: Date.now() + 5 * 60 * 1000,
                                 });
                             }
-                            _m.label = 21;
-                        case 21:
+                            _m.label = 23;
+                        case 23:
                             res.end(JSON.stringify({ sources: sources_1, subtitles: subtitles_1 }));
-                            return [3 /*break*/, 23];
-                        case 22:
-                            _k = _m.sent();
+                            return [3 /*break*/, 25];
+                        case 24:
+                            _j = _m.sent();
                             res.end(JSON.stringify({ sources: [], subtitles: [] }));
-                            return [3 /*break*/, 23];
-                        case 23: return [2 /*return*/];
+                            return [3 /*break*/, 25];
+                        case 25: return [2 /*return*/];
                     }
                 });
             }); });

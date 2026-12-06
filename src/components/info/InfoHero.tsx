@@ -90,7 +90,7 @@ export const InfoHero: React.FC<InfoHeroProps> = React.memo(({
           src={tmdbImage(content.backdrop_path, "w1280")}
           srcSet={backdropSrcSet(content.backdrop_path)}
           sizes="100vw"
-          fetchPriority="high"
+          {...({ fetchpriority: "high" } as Record<string, string>)}
           decoding="async"
           alt={content.title}
           className={`h-full w-full object-cover ${

@@ -168,7 +168,7 @@ function Banner({ fetchUrl }: Props) {
           src={tmdbImage(movie.backdrop_path, "w1280")}
           srcSet={backdropSrcSet(movie.backdrop_path)}
           sizes="100vw"
-          fetchPriority="high"
+          {...({ fetchpriority: "high" } as Record<string, string>)}
           decoding="async"
           alt={movie.title || movie.name}
           className={`h-full w-full object-cover ${

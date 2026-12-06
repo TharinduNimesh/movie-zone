@@ -374,10 +374,21 @@ function mediaDevPlugin(): Plugin {
 
             if (sources.length === 0 && title) {
               try {
-                const { getFlixHQMovieStream, getAnimeEpisodeStream } = (await import(
-                  './providers/consumet.js'
-                )) as {
+                const {
+                  getFlixHQMovieStream,
+                  getFlixHQTvStream,
+                  getAnimeEpisodeStream,
+                } = (await import('./providers/consumet.js')) as {
                   getFlixHQMovieStream: (movieTitle: string) => Promise<{
+                    headers?: Record<string, string>;
+                    sources?: Array<{ url?: string; isM3U8?: boolean; quality?: string }>;
+                    subtitles?: Array<{ url?: string; lang?: string }>;
+                  } | null>;
+                  getFlixHQTvStream: (
+                    tvTitle: string,
+                    season?: number,
+                    episode?: number
+                  ) => Promise<{
                     headers?: Record<string, string>;
                     sources?: Array<{ url?: string; isM3U8?: boolean; quality?: string }>;
                     subtitles?: Array<{ url?: string; lang?: string }>;
@@ -392,10 +403,29 @@ function mediaDevPlugin(): Plugin {
                   } | null>;
                 };
 
-                const consumetRes =
-                  type === 'tv'
-                    ? await getAnimeEpisodeStream(title, Number(episode || 1))
-                    : await getFlixHQMovieStream(title);
+                let consumetRes: {
+                  headers?: Record<string, string>;
+                  sources?: Array<{ url?: string; isM3U8?: boolean; quality?: string }>;
+                  subtitles?: Array<{ url?: string; lang?: string }>;
+                } | null = null;
+                let providerLabel = 'FlixHQ';
+
+                if (type === 'tv') {
+                  consumetRes = await getFlixHQTvStream(
+                    title,
+                    Number(season || 1),
+                    Number(episode || 1)
+                  ).catch(() => null);
+                  if (!consumetRes?.sources?.length) {
+                    providerLabel = 'HiAnime';
+                    consumetRes = await getAnimeEpisodeStream(
+                      title,
+                      Number(episode || 1)
+                    ).catch(() => null);
+                  }
+                } else {
+                  consumetRes = await getFlixHQMovieStream(title).catch(() => null);
+                }
 
                 if (consumetRes?.sources?.length) {
                   const hdrs = consumetRes.headers || {};
@@ -406,7 +436,7 @@ function mediaDevPlugin(): Plugin {
                     const quality = s.quality || 'Auto';
                     sources.push({
                       id: `consumet-${idx + 1}`,
-                      label: `${type === 'tv' ? 'HiAnime' : 'FlixHQ'} ${quality} (${format.toUpperCase()})`,
+                      label: `${providerLabel} ${quality} (${format.toUpperCase()})`,
                       url: buildHlsProxyUrl(s.url, undefined, undefined, hdrs),
                       format,
                       quality,

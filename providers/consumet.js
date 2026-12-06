@@ -27,6 +27,36 @@ export async function getAnimeEpisodeStream(animeTitle, episodeNumber = 1) {
   };
 }
 
+// --- TV SERIES (FlixHQ) ---
+export async function getFlixHQTvStream(tvTitle, season = 1, episode = 1) {
+  const flixhq = new MOVIES.FlixHQ();
+
+  const searchRes = await flixhq.search(tvTitle);
+  const show =
+    searchRes.results.find((r) => /tv|series/i.test(String(r.type || ""))) ||
+    searchRes.results[0];
+  if (!show) return null;
+
+  const info = await flixhq.fetchMediaInfo(show.id);
+  const episodes = Array.isArray(info.episodes) ? info.episodes : [];
+  const targetEp =
+    episodes.find(
+      (ep) =>
+        Number(ep.season) === Number(season) &&
+        Number(ep.number) === Number(episode)
+    ) ||
+    episodes.find((ep) => Number(ep.number) === Number(episode)) ||
+    episodes[0];
+  if (!targetEp?.id) return null;
+
+  const streamData = await flixhq.fetchEpisodeSources(targetEp.id, info.id);
+  return {
+    headers: streamData.headers || {},
+    sources: streamData.sources,
+    subtitles: streamData.subtitles,
+  };
+}
+
 // --- MOVIES (FlixHQ) ---
 export async function getFlixHQMovieStream(movieTitle) {
   const flixhq = new MOVIES.FlixHQ();
