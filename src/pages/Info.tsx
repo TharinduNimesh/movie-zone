@@ -249,12 +249,16 @@ function Info() {
   useEffect(() => {
     if (!content?.id) return;
     const isTv = content.media_type === "tv";
+    const relYear =
+      (content.release_date || content.first_air_date || "").slice(0, 4) ||
+      undefined;
     const controller = new AbortController();
     fetchDirectStreams(
       {
         tmdbId: content.id,
         imdbId: content.imdb_id,
         title: content.title || content.name || undefined,
+        year: relYear,
         type: isTv ? "tv" : "movie",
         season: isTv ? selectedSeason : undefined,
         episode: isTv ? episodeToPlay : undefined,
@@ -267,6 +271,8 @@ function Info() {
     content?.imdb_id,
     content?.title,
     content?.name,
+    content?.release_date,
+    content?.first_air_date,
     content?.media_type,
     selectedSeason,
     episodeToPlay,
@@ -277,10 +283,14 @@ function Info() {
       if (!content || !videoSourceOptions.length) return;
 
       const isTv = content.media_type === "tv";
+      const relYear =
+        (content.release_date || content.first_air_date || "").slice(0, 4) ||
+        undefined;
       const mediaMeta = {
         tmdbId: content.id,
         imdbId: content.imdb_id,
         title: content.title || content.name || undefined,
+        year: relYear,
         type: (isTv ? "tv" : "movie") as "tv" | "movie",
         season: isTv ? selectedSeason : undefined,
         episode: isTv ? episodeToPlay : undefined,

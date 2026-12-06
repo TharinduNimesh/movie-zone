@@ -239,16 +239,16 @@ function mediaDevPlugin() {
         configureServer: function (server) {
             var _this = this;
             server.middlewares.use('/api/media', function (req, res) { return __awaiter(_this, void 0, void 0, function () {
-                var parsed, segments, type_1, mediaId_1, season_1, episode_1, title, sources_1, subtitles_1, r2Base, rel, hlsUrl, head, _a, apiUrls, apiKey_1, settled, _i, settled_1, r, _b, _c, s, _d, _e, sub, cacheKey, cached, embedCandidates, extractM3u8FromEmbed, _loop_1, _f, embedCandidates_1, candidate, state_1, _g, getFlixHQMovieStream, getFlixHQTvStream, getAnimeEpisodeStream, consumetRes, providerLabel_1, hdrs_1, seenSubs_1, _h, oldest, _j;
+                var parsed, segments, type_1, mediaId_1, season_1, episode_1, title, year, sources_1, subtitles_1, r2Base, rel, hlsUrl, head, _a, apiUrls, apiKey_1, settled, _i, settled_1, r, _b, _c, s, _d, _e, sub, cacheKey, cached, extractPStream, pstreamRes_1, seenSubs_1, _f, embedCandidates, extractM3u8FromEmbed, _loop_1, _g, embedCandidates_1, candidate, state_1, _h, getFlixHQMovieStream, getFlixHQTvStream, getAnimeEpisodeStream, consumetRes, providerLabel_1, hdrs_1, seenSubs_2, _j, oldest, _k;
                 var _this = this;
-                var _k, _l;
-                return __generator(this, function (_m) {
-                    switch (_m.label) {
+                var _l, _m, _o;
+                return __generator(this, function (_p) {
+                    switch (_p.label) {
                         case 0:
                             res.setHeader('Content-Type', 'application/json; charset=utf-8');
-                            _m.label = 1;
+                            _p.label = 1;
                         case 1:
-                            _m.trys.push([1, 24, , 25]);
+                            _p.trys.push([1, 29, , 30]);
                             parsed = new URL(req.url || '', 'http://localhost');
                             segments = parsed.pathname.split('/').filter(Boolean);
                             type_1 = segments[0];
@@ -261,6 +261,7 @@ function mediaDevPlugin() {
                             season_1 = parsed.searchParams.get('season');
                             episode_1 = parsed.searchParams.get('episode');
                             title = (parsed.searchParams.get('title') || '').trim();
+                            year = (parsed.searchParams.get('year') || '').trim();
                             sources_1 = [];
                             subtitles_1 = [];
                             r2Base = (process.env.MEDIA_R2_BASE_URL || '').replace(/\/+$/, '');
@@ -269,12 +270,12 @@ function mediaDevPlugin() {
                                 ? "tv/".concat(mediaId_1, "/s").concat(season_1, "e").concat(episode_1)
                                 : "movie/".concat(mediaId_1);
                             hlsUrl = "".concat(r2Base, "/").concat(rel, "/master.m3u8");
-                            _m.label = 2;
+                            _p.label = 2;
                         case 2:
-                            _m.trys.push([2, 4, , 5]);
+                            _p.trys.push([2, 4, , 5]);
                             return [4 /*yield*/, fetch(hlsUrl, { method: 'HEAD', signal: AbortSignal.timeout(4000) })];
                         case 3:
-                            head = _m.sent();
+                            head = _p.sent();
                             if (head.ok) {
                                 sources_1.push({
                                     id: 'r2-primary-hls',
@@ -286,7 +287,7 @@ function mediaDevPlugin() {
                             }
                             return [3 /*break*/, 5];
                         case 4:
-                            _a = _m.sent();
+                            _a = _p.sent();
                             return [3 /*break*/, 5];
                         case 5:
                             apiUrls = (process.env.MEDIA_API_URLS || process.env.STREAM_API_URLS || '')
@@ -322,7 +323,7 @@ function mediaDevPlugin() {
                                     });
                                 }); }))];
                         case 6:
-                            settled = _m.sent();
+                            settled = _p.sent();
                             for (_i = 0, settled_1 = settled; _i < settled_1.length; _i++) {
                                 r = settled_1[_i];
                                 if (r.status !== 'fulfilled')
@@ -350,38 +351,84 @@ function mediaDevPlugin() {
                                     });
                                 }
                             }
-                            _m.label = 7;
+                            _p.label = 7;
                         case 7:
-                            if (!(sources_1.length === 0)) return [3 /*break*/, 23];
+                            if (!(sources_1.length === 0)) return [3 /*break*/, 28];
                             cacheKey = "".concat(type_1, ":").concat(mediaId_1, ":").concat(season_1 !== null && season_1 !== void 0 ? season_1 : 0, ":").concat(episode_1 !== null && episode_1 !== void 0 ? episode_1 : 0);
                             cached = extractedCache.get(cacheKey);
                             if (cached && cached.expiresAt > Date.now()) {
                                 res.end(JSON.stringify({ sources: cached.sources, subtitles: cached.subtitles }));
                                 return [2 /*return*/];
                             }
-                            embedCandidates = type_1 === 'tv' && season_1 && episode_1
-                                ? [
-                                    { key: 'vidlink', label: 'VidLink (HLS)', url: "https://vidlink.pro/tv/".concat(mediaId_1, "/").concat(season_1, "/").concat(episode_1) },
-                                    { key: 'vidsrc-xyz', label: 'VidSrc (HLS)', url: "https://vidsrc.xyz/embed/tv/".concat(mediaId_1, "/").concat(season_1, "/").concat(episode_1) },
-                                    { key: 'vidsrc-to', label: 'VidSrc.to (HLS)', url: "https://vidsrc.to/embed/tv/".concat(mediaId_1, "/").concat(season_1, "/").concat(episode_1) },
-                                ]
-                                : [
-                                    { key: 'vidlink', label: 'VidLink (HLS)', url: "https://vidlink.pro/movie/".concat(mediaId_1) },
-                                    { key: 'vidsrc-xyz', label: 'VidSrc (HLS)', url: "https://vidsrc.xyz/embed/movie/".concat(mediaId_1) },
-                                    { key: 'vidsrc-to', label: 'VidSrc.to (HLS)', url: "https://vidsrc.to/embed/movie/".concat(mediaId_1) },
-                                ];
-                            return [4 /*yield*/, import('./providers/embedExtractor.js')];
+                            if (!title) return [3 /*break*/, 12];
+                            _p.label = 8;
                         case 8:
-                            extractM3u8FromEmbed = (_m.sent()).extractM3u8FromEmbed;
+                            _p.trys.push([8, 11, , 12]);
+                            return [4 /*yield*/, import('./providers/pstream.js')];
+                        case 9:
+                            extractPStream = (_p.sent()).extractPStream;
+                            return [4 /*yield*/, extractPStream({
+                                    tmdbId: mediaId_1,
+                                    title: title,
+                                    releaseYear: year || undefined,
+                                    type: type_1,
+                                    season: season_1 ? Number(season_1) : 1,
+                                    episode: episode_1 ? Number(episode_1) : 1,
+                                })];
+                        case 10:
+                            pstreamRes_1 = _p.sent();
+                            if ((_l = pstreamRes_1 === null || pstreamRes_1 === void 0 ? void 0 : pstreamRes_1.sources) === null || _l === void 0 ? void 0 : _l.length) {
+                                pstreamRes_1.sources.forEach(function (item, idx) {
+                                    sources_1.push({
+                                        id: "pstream-".concat(pstreamRes_1.sourceId, "-").concat(idx + 1),
+                                        label: "".concat(item.provider, " ").concat(item.quality, " (").concat(item.type.toUpperCase(), ")"),
+                                        url: buildHlsProxyUrl(item.url, undefined, undefined, item.headers),
+                                        format: item.type,
+                                        quality: item.quality,
+                                    });
+                                });
+                                seenSubs_1 = new Set();
+                                pstreamRes_1.subtitles.forEach(function (sub) {
+                                    if (!sub.url || seenSubs_1.has(sub.url))
+                                        return;
+                                    seenSubs_1.add(sub.url);
+                                    subtitles_1.push({
+                                        lang: sub.lang,
+                                        label: sub.label,
+                                        url: buildHlsProxyUrl(sub.url),
+                                    });
+                                });
+                            }
+                            return [3 /*break*/, 12];
+                        case 11:
+                            _f = _p.sent();
+                            return [3 /*break*/, 12];
+                        case 12:
+                            embedCandidates = sources_1.length > 0
+                                ? []
+                                : type_1 === 'tv' && season_1 && episode_1
+                                    ? [
+                                        { key: 'vidlink', label: 'VidLink (HLS)', url: "https://vidlink.pro/tv/".concat(mediaId_1, "/").concat(season_1, "/").concat(episode_1) },
+                                        { key: 'vidsrc-xyz', label: 'VidSrc (HLS)', url: "https://vidsrc.xyz/embed/tv/".concat(mediaId_1, "/").concat(season_1, "/").concat(episode_1) },
+                                        { key: 'vidsrc-to', label: 'VidSrc.to (HLS)', url: "https://vidsrc.to/embed/tv/".concat(mediaId_1, "/").concat(season_1, "/").concat(episode_1) },
+                                    ]
+                                    : [
+                                        { key: 'vidlink', label: 'VidLink (HLS)', url: "https://vidlink.pro/movie/".concat(mediaId_1) },
+                                        { key: 'vidsrc-xyz', label: 'VidSrc (HLS)', url: "https://vidsrc.xyz/embed/movie/".concat(mediaId_1) },
+                                        { key: 'vidsrc-to', label: 'VidSrc.to (HLS)', url: "https://vidsrc.to/embed/movie/".concat(mediaId_1) },
+                                    ];
+                            return [4 /*yield*/, import('./providers/embedExtractor.js')];
+                        case 13:
+                            extractM3u8FromEmbed = (_p.sent()).extractM3u8FromEmbed;
                             _loop_1 = function (candidate) {
-                                var extracted_1, extractedList, seenSubs_2, _o;
-                                return __generator(this, function (_p) {
-                                    switch (_p.label) {
+                                var extracted_1, extractedList, seenSubs_3, _q;
+                                return __generator(this, function (_r) {
+                                    switch (_r.label) {
                                         case 0:
-                                            _p.trys.push([0, 2, , 3]);
+                                            _r.trys.push([0, 2, , 3]);
                                             return [4 /*yield*/, extractM3u8FromEmbed(candidate.url)];
                                         case 1:
-                                            extracted_1 = _p.sent();
+                                            extracted_1 = _r.sent();
                                             if (!(extracted_1 === null || extracted_1 === void 0 ? void 0 : extracted_1.url))
                                                 return [2 /*return*/, "continue"];
                                             extractedList = Array.isArray(extracted_1.sources) && extracted_1.sources.length > 0
@@ -399,11 +446,11 @@ function mediaDevPlugin() {
                                                     quality: quality,
                                                 });
                                             });
-                                            seenSubs_2 = new Set();
+                                            seenSubs_3 = new Set();
                                             extracted_1.subtitles.forEach(function (sub, idx) {
-                                                if (!sub.url || seenSubs_2.has(sub.url))
+                                                if (!sub.url || seenSubs_3.has(sub.url))
                                                     return;
-                                                seenSubs_2.add(sub.url);
+                                                seenSubs_3.add(sub.url);
                                                 subtitles_1.push({
                                                     lang: sub.lang || "sub-".concat(idx + 1),
                                                     label: sub.label || "Subtitle ".concat(idx + 1),
@@ -412,53 +459,53 @@ function mediaDevPlugin() {
                                             });
                                             return [2 /*return*/, "break"];
                                         case 2:
-                                            _o = _p.sent();
+                                            _q = _r.sent();
                                             return [3 /*break*/, 3];
                                         case 3: return [2 /*return*/];
                                     }
                                 });
                             };
-                            _f = 0, embedCandidates_1 = embedCandidates;
-                            _m.label = 9;
-                        case 9:
-                            if (!(_f < embedCandidates_1.length)) return [3 /*break*/, 12];
-                            candidate = embedCandidates_1[_f];
-                            return [5 /*yield**/, _loop_1(candidate)];
-                        case 10:
-                            state_1 = _m.sent();
-                            if (state_1 === "break")
-                                return [3 /*break*/, 12];
-                            _m.label = 11;
-                        case 11:
-                            _f++;
-                            return [3 /*break*/, 9];
-                        case 12:
-                            if (!(sources_1.length === 0 && title)) return [3 /*break*/, 22];
-                            _m.label = 13;
-                        case 13:
-                            _m.trys.push([13, 21, , 22]);
-                            return [4 /*yield*/, import('./providers/consumet.js')];
+                            _g = 0, embedCandidates_1 = embedCandidates;
+                            _p.label = 14;
                         case 14:
-                            _g = (_m.sent()), getFlixHQMovieStream = _g.getFlixHQMovieStream, getFlixHQTvStream = _g.getFlixHQTvStream, getAnimeEpisodeStream = _g.getAnimeEpisodeStream;
+                            if (!(_g < embedCandidates_1.length)) return [3 /*break*/, 17];
+                            candidate = embedCandidates_1[_g];
+                            return [5 /*yield**/, _loop_1(candidate)];
+                        case 15:
+                            state_1 = _p.sent();
+                            if (state_1 === "break")
+                                return [3 /*break*/, 17];
+                            _p.label = 16;
+                        case 16:
+                            _g++;
+                            return [3 /*break*/, 14];
+                        case 17:
+                            if (!(sources_1.length === 0 && title)) return [3 /*break*/, 27];
+                            _p.label = 18;
+                        case 18:
+                            _p.trys.push([18, 26, , 27]);
+                            return [4 /*yield*/, import('./providers/consumet.js')];
+                        case 19:
+                            _h = (_p.sent()), getFlixHQMovieStream = _h.getFlixHQMovieStream, getFlixHQTvStream = _h.getFlixHQTvStream, getAnimeEpisodeStream = _h.getAnimeEpisodeStream;
                             consumetRes = null;
                             providerLabel_1 = 'FlixHQ';
-                            if (!(type_1 === 'tv')) return [3 /*break*/, 18];
+                            if (!(type_1 === 'tv')) return [3 /*break*/, 23];
                             return [4 /*yield*/, getFlixHQTvStream(title, Number(season_1 || 1), Number(episode_1 || 1)).catch(function () { return null; })];
-                        case 15:
-                            consumetRes = _m.sent();
-                            if (!!((_k = consumetRes === null || consumetRes === void 0 ? void 0 : consumetRes.sources) === null || _k === void 0 ? void 0 : _k.length)) return [3 /*break*/, 17];
+                        case 20:
+                            consumetRes = _p.sent();
+                            if (!!((_m = consumetRes === null || consumetRes === void 0 ? void 0 : consumetRes.sources) === null || _m === void 0 ? void 0 : _m.length)) return [3 /*break*/, 22];
                             providerLabel_1 = 'HiAnime';
                             return [4 /*yield*/, getAnimeEpisodeStream(title, Number(episode_1 || 1)).catch(function () { return null; })];
-                        case 16:
-                            consumetRes = _m.sent();
-                            _m.label = 17;
-                        case 17: return [3 /*break*/, 20];
-                        case 18: return [4 /*yield*/, getFlixHQMovieStream(title).catch(function () { return null; })];
-                        case 19:
-                            consumetRes = _m.sent();
-                            _m.label = 20;
-                        case 20:
-                            if ((_l = consumetRes === null || consumetRes === void 0 ? void 0 : consumetRes.sources) === null || _l === void 0 ? void 0 : _l.length) {
+                        case 21:
+                            consumetRes = _p.sent();
+                            _p.label = 22;
+                        case 22: return [3 /*break*/, 25];
+                        case 23: return [4 /*yield*/, getFlixHQMovieStream(title).catch(function () { return null; })];
+                        case 24:
+                            consumetRes = _p.sent();
+                            _p.label = 25;
+                        case 25:
+                            if ((_o = consumetRes === null || consumetRes === void 0 ? void 0 : consumetRes.sources) === null || _o === void 0 ? void 0 : _o.length) {
                                 hdrs_1 = consumetRes.headers || {};
                                 consumetRes.sources.forEach(function (s, idx) {
                                     if (!(s === null || s === void 0 ? void 0 : s.url))
@@ -473,11 +520,11 @@ function mediaDevPlugin() {
                                         quality: quality,
                                     });
                                 });
-                                seenSubs_1 = new Set(subtitles_1.map(function (s) { return s.url; }));
+                                seenSubs_2 = new Set(subtitles_1.map(function (s) { return s.url; }));
                                 (consumetRes.subtitles || []).forEach(function (sub, idx) {
-                                    if (!(sub === null || sub === void 0 ? void 0 : sub.url) || seenSubs_1.has(sub.url))
+                                    if (!(sub === null || sub === void 0 ? void 0 : sub.url) || seenSubs_2.has(sub.url))
                                         return;
-                                    seenSubs_1.add(sub.url);
+                                    seenSubs_2.add(sub.url);
                                     var langLabel = sub.lang || "Subtitle ".concat(idx + 1);
                                     subtitles_1.push({
                                         lang: langLabel.slice(0, 12),
@@ -486,11 +533,11 @@ function mediaDevPlugin() {
                                     });
                                 });
                             }
-                            return [3 /*break*/, 22];
-                        case 21:
-                            _h = _m.sent();
-                            return [3 /*break*/, 22];
-                        case 22:
+                            return [3 /*break*/, 27];
+                        case 26:
+                            _j = _p.sent();
+                            return [3 /*break*/, 27];
+                        case 27:
                             if (sources_1.length > 0) {
                                 if (extractedCache.size >= 30) {
                                     oldest = extractedCache.keys().next().value;
@@ -503,15 +550,15 @@ function mediaDevPlugin() {
                                     expiresAt: Date.now() + 5 * 60 * 1000,
                                 });
                             }
-                            _m.label = 23;
-                        case 23:
+                            _p.label = 28;
+                        case 28:
                             res.end(JSON.stringify({ sources: sources_1, subtitles: subtitles_1 }));
-                            return [3 /*break*/, 25];
-                        case 24:
-                            _j = _m.sent();
+                            return [3 /*break*/, 30];
+                        case 29:
+                            _k = _p.sent();
                             res.end(JSON.stringify({ sources: [], subtitles: [] }));
-                            return [3 /*break*/, 25];
-                        case 25: return [2 /*return*/];
+                            return [3 /*break*/, 30];
+                        case 30: return [2 /*return*/];
                     }
                 });
             }); });

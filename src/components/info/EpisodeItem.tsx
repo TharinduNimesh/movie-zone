@@ -114,6 +114,7 @@ const EpisodeItem: React.FC<EpisodeItemProps> = ({
       kind: "stream",
       mediaMeta: {
         tmdbId,
+        title: showTitle || undefined,
         type: "tv",
         season: episode.season_number,
         episode: episode.episode_number,

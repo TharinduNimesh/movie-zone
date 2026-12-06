@@ -133,7 +133,7 @@ const VideoModal: React.FC = () => {
         ...sources,
       ];
     }
-    if (directSources.length <= 1) return sources;
+    if (directSources.length === 0) return sources;
     const activeDirect =
       directSources.find(
         (s) => s.key === activeSourceKey || s.url === embedUrl
@@ -141,10 +141,13 @@ const VideoModal: React.FC = () => {
     const embedFallbacks = sources.filter(
       (s) => !directSources.some((d) => d.key === s.key)
     );
+    const hasSpecificQuality =
+      Boolean(activeDirect.quality) &&
+      !/^auto$/i.test(activeDirect.quality || "");
     return [
       {
         ...activeDirect,
-        name: activeDirect.quality
+        name: hasSpecificQuality
           ? `Direct · ${activeDirect.quality}`
           : "Direct",
       },

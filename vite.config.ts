@@ -203,6 +203,7 @@ function mediaDevPlugin(): Plugin {
           const season = parsed.searchParams.get('season');
           const episode = parsed.searchParams.get('episode');
           const title = (parsed.searchParams.get('title') || '').trim();
+          const year = (parsed.searchParams.get('year') || '').trim();
           const sources: Array<{
             id: string;
             label: string;
@@ -290,7 +291,7 @@ function mediaDevPlugin(): Plugin {
             }
           }
 
-          // Fallback: extract direct .m3u8 + subtitles from embed servers via Playwright
+          // Fallback: extract direct streams (.m3u8 / .mp4) + subtitles
           if (sources.length === 0) {
             const cacheKey = `${type}:${mediaId}:${season ?? 0}:${episode ?? 0}`;
             const cached = extractedCache.get(cacheKey);
@@ -299,8 +300,71 @@ function mediaDevPlugin(): Plugin {
               return;
             }
 
+            // 1. Fast pure-fetch P-Stream providers (@mzazimhenga/providers)
+            if (title) {
+              try {
+                const { extractPStream } = (await import('./providers/pstream.js')) as {
+                  extractPStream: (args: {
+                    tmdbId: string;
+                    title: string;
+                    releaseYear?: string | number;
+                    type: 'movie' | 'tv';
+                    season?: number;
+                    episode?: number;
+                  }) => Promise<{
+                    sourceId: string;
+                    sources: Array<{
+                      url: string;
+                      type: 'hls' | 'mp4';
+                      quality: string;
+                      provider: string;
+                      headers?: Record<string, string>;
+                    }>;
+                    subtitles: Array<{ url: string; lang: string; label: string }>;
+                  } | null>;
+                };
+
+                const pstreamRes = await extractPStream({
+                  tmdbId: mediaId,
+                  title,
+                  releaseYear: year || undefined,
+                  type,
+                  season: season ? Number(season) : 1,
+                  episode: episode ? Number(episode) : 1,
+                });
+
+                if (pstreamRes?.sources?.length) {
+                  pstreamRes.sources.forEach((item, idx) => {
+                    sources.push({
+                      id: `pstream-${pstreamRes.sourceId}-${idx + 1}`,
+                      label: `${item.provider} ${item.quality} (${item.type.toUpperCase()})`,
+                      url: buildHlsProxyUrl(item.url, undefined, undefined, item.headers),
+                      format: item.type,
+                      quality: item.quality,
+                    });
+                  });
+
+                  const seenSubs = new Set<string>();
+                  pstreamRes.subtitles.forEach((sub) => {
+                    if (!sub.url || seenSubs.has(sub.url)) return;
+                    seenSubs.add(sub.url);
+                    subtitles.push({
+                      lang: sub.lang,
+                      label: sub.label,
+                      url: buildHlsProxyUrl(sub.url),
+                    });
+                  });
+                }
+              } catch {
+                // Fall through to Playwright extractor
+              }
+            }
+
+            // 2. Playwright embed extractor fallback (VidLink / VidSrc)
             const embedCandidates =
-              type === 'tv' && season && episode
+              sources.length > 0
+                ? []
+                : type === 'tv' && season && episode
                 ? [
                     { key: 'vidlink', label: 'VidLink (HLS)', url: `https://vidlink.pro/tv/${mediaId}/${season}/${episode}` },
                     { key: 'vidsrc-xyz', label: 'VidSrc (HLS)', url: `https://vidsrc.xyz/embed/tv/${mediaId}/${season}/${episode}` },

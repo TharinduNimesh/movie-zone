@@ -23,6 +23,7 @@ export interface StreamLookupParams {
   tmdbId: string | number;
   imdbId?: string | null;
   title?: string;
+  year?: number | string;
   type: "movie" | "tv";
   season?: number;
   episode?: number;
@@ -77,6 +78,7 @@ export async function fetchDirectStreams(
   const qs = new URLSearchParams();
   if (params.imdbId) qs.set("imdbId", params.imdbId);
   if (params.title) qs.set("title", params.title);
+  if (params.year) qs.set("year", String(params.year));
   if (params.type === "tv" && params.season) qs.set("season", String(params.season));
   if (params.type === "tv" && params.episode) qs.set("episode", String(params.episode));
   const queryStr = qs.toString();
