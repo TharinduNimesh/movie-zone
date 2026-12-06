@@ -68,8 +68,17 @@ const EpisodeItem: React.FC<EpisodeItemProps> = ({
   const [thumbLoaded, setThumbLoaded] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const sourceRef = useRef<HTMLDivElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const { openModal } = useVideoModal();
   const reduceMotion = isLowRamOrReducedMotion();
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const handleOutside = (event: MouseEvent) => {
@@ -103,6 +112,12 @@ const EpisodeItem: React.FC<EpisodeItemProps> = ({
       sources: allSources,
       activeSourceKey: chosen.key,
       kind: "stream",
+      mediaMeta: {
+        tmdbId,
+        type: "tv",
+        season: episode.season_number,
+        episode: episode.episode_number,
+      },
     });
     toast.success(`Playing Episode ${episode.episode_number}`);
     onWatch();
@@ -120,7 +135,11 @@ const EpisodeItem: React.FC<EpisodeItemProps> = ({
       await navigator.clipboard.writeText(magnet);
       setCopiedKey(key);
       toast.success("Magnet link copied to clipboard");
-      window.setTimeout(() => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
         setCopiedKey((prev) => (prev === key ? null : prev));
       }, 1800);
     } catch {
@@ -318,158 +337,143 @@ const EpisodeItem: React.FC<EpisodeItemProps> = ({
         </div>
       </div>
 
-      {/* Smooth Accordion Expanded Overview + Download Cards */}
-      <AnimatePresence initial={false}>
-        {isExpanded && (
-          <motion.div
-            key="episode-expand-panel"
-            initial={reduceMotion ? false : { height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={reduceMotion ? undefined : { height: 0, opacity: 0 }}
-            transition={{ duration: 0.24, ease: [0.32, 0.72, 0, 1] }}
-            className="overflow-hidden"
+      {/* Zero-reflow Expanded Overview + Download Cards */}
+      {isExpanded && (
+        <div
+          className="mt-4 pt-4 border-t border-white/10 space-y-4 animate-[fadeIn_0.16s_ease-out]"
+          style={{ contain: "layout style" }}
+        >
+          {episode.overview ? (
+            <p className="text-xs sm:text-sm text-neutral-300 leading-relaxed">
+              {episode.overview}
+            </p>
+          ) : (
+            <p className="text-xs sm:text-sm text-neutral-500 italic">
+              No episode summary available yet.
+            </p>
+          )}
+
+          {/* The button row above has no room for this on phones */}
+          <button
+            type="button"
+            onClick={handleShare}
+            className="glass-chip inline-flex items-center gap-2 rounded-full h-9 px-3.5 text-xs font-medium text-white hover:bg-white/10 transition-colors sm:hidden"
           >
-            <div className="mt-4 pt-4 border-t border-white/10 space-y-4">
-              {episode.overview ? (
-                <p className="text-xs sm:text-sm text-neutral-300 leading-relaxed">
-                  {episode.overview}
-                </p>
-              ) : (
-                <p className="text-xs sm:text-sm text-neutral-500 italic">
-                  No episode summary available yet.
-                </p>
-              )}
+            <Share2 className="w-3.5 h-3.5" />
+            Share episode
+          </button>
 
-              {/* The button row above has no room for this on phones */}
-              <button
-                type="button"
-                onClick={handleShare}
-                className="btn-glass h-9 px-3.5 text-xs sm:hidden"
-              >
-                <Share2 className="w-3.5 h-3.5" />
-                Share episode
-              </button>
+          <div className="space-y-2.5">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
+              Episode Downloads
+            </h4>
 
-              <div className="space-y-2.5">
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
-                  Episode Downloads
-                </h4>
-
-                {isLoadingTorrents ? (
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-2.5 px-4 py-3 rounded-[16px] bg-white/[0.03] border border-white/10 text-neutral-300 text-xs sm:text-sm">
-                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                      <span>Searching for available download links...</span>
-                    </div>
-                    <div className="h-14 rounded-[16px] skeleton-shimmer" />
-                  </div>
-                ) : torrents.length === 0 ? (
-                  <div className="p-4 rounded-[16px] bg-white/[0.03] border border-white/10 text-xs sm:text-sm text-neutral-400">
-                    No download links found for this quality yet. You can still
-                    stream this episode using the <strong>Watch</strong> button
-                    above.
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {torrents.map((torrent, index) => {
-                      const seeds = Number(torrent.seeds) || 0;
-                      const health = getTorrentHealth(seeds);
-                      const qualityLabel = formatTorrentQuality(torrent.quality);
-                      const itemKey = `${torrent.hash || index}`;
-                      const isCopied = copiedKey === itemKey;
-
-                      return (
-                        <div
-                          key={itemKey}
-                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-[16px] bg-white/[0.04] border border-white/10 hover:border-white/20 transition-colors"
-                        >
-                          <div className="flex flex-wrap items-center gap-3 text-xs sm:text-sm">
-                            <span className="px-2.5 py-1 rounded-full bg-white/10 border border-white/20 text-white font-semibold">
-                              {qualityLabel}
-                            </span>
-
-                            <span className="inline-flex items-center gap-1.5 text-neutral-300">
-                              <HardDrive className="w-3.5 h-3.5 text-neutral-400" />
-                              {torrent.size}
-                            </span>
-
-                            <span className="inline-flex items-center gap-1.5">
-                              <span
-                                className={`h-2 w-2 rounded-full ${health.dotClass}`}
-                              />
-                              <span
-                                className={`font-medium ${health.textClass}`}
-                              >
-                                {health.label}
-                              </span>
-                              <span className="text-neutral-400 text-xs">
-                                ({seeds} seeds)
-                              </span>
-                            </span>
-                          </div>
-
-                          <div className="flex items-center gap-2 w-full sm:w-auto">
-                            {torrent.download_url && (
-                              <a
-                                href={torrent.download_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="btn-glass flex-1 sm:flex-initial px-3.5 py-2 text-xs sm:text-sm"
-                              >
-                                <Download className="w-3.5 h-3.5" />
-                                <span>.torrent</span>
-                              </a>
-                            )}
-                            {torrent.magnetLink && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const link = document.createElement("a");
-                                    link.href = torrent.magnetLink;
-                                    link.rel = "noopener noreferrer";
-                                    document.body.appendChild(link);
-                                    link.click();
-                                    document.body.removeChild(link);
-                                  }}
-                                  className="btn-primary flex-1 sm:flex-initial px-4 py-2 text-xs sm:text-sm"
-                                >
-                                  <Magnet className="w-3.5 h-3.5" />
-                                  <span>Magnet Link</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleCopyMagnet(
-                                      torrent.magnetLink,
-                                      itemKey
-                                    )
-                                  }
-                                  className="btn-glass h-9 w-9 p-0 shrink-0"
-                                  aria-label="Copy magnet link"
-                                  title={
-                                    isCopied ? "Copied!" : "Copy magnet link"
-                                  }
-                                >
-                                  {isCopied ? (
-                                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                                  ) : (
-                                    <Copy className="w-3.5 h-3.5 text-neutral-300" />
-                                  )}
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+            {isLoadingTorrents ? (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2.5 px-4 py-3 rounded-[16px] bg-white/[0.03] border border-white/10 text-neutral-300 text-xs sm:text-sm">
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span>Searching for available download links...</span>
+                </div>
+                <div className="h-14 rounded-[16px] skeleton-shimmer" />
               </div>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+            ) : torrents.length === 0 ? (
+              <div className="p-4 rounded-[16px] bg-white/[0.03] border border-white/10 text-xs sm:text-sm text-neutral-400">
+                No download links found for this quality yet. You can still
+                stream this episode using the <strong>Watch</strong> button
+                above.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {torrents.map((torrent, index) => {
+                  const seeds = Number(torrent.seeds) || 0;
+                  const health = getTorrentHealth(seeds);
+                  const qualityLabel = formatTorrentQuality(torrent.quality);
+                  const itemKey = `${torrent.hash || index}`;
+                  const isCopied = copiedKey === itemKey;
+
+                  return (
+                    <div
+                      key={itemKey}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-[16px] bg-white/[0.04] border border-white/10 hover:border-white/20 transition-colors"
+                    >
+                      <div className="flex flex-wrap items-center gap-3 text-xs sm:text-sm">
+                        <span className="px-2.5 py-1 rounded-full bg-white/10 border border-white/20 text-white font-semibold">
+                          {qualityLabel}
+                        </span>
+
+                        <span className="inline-flex items-center gap-1.5 text-neutral-300">
+                          <HardDrive className="w-3.5 h-3.5 text-neutral-400" />
+                          {torrent.size}
+                        </span>
+
+                        <span className="inline-flex items-center gap-1.5">
+                          <span
+                            className={`h-2 w-2 rounded-full ${health.dotClass}`}
+                          />
+                          <span
+                            className={`font-medium ${health.textClass}`}
+                          >
+                            {health.label}
+                          </span>
+                          <span className="text-neutral-400 text-xs">
+                            ({seeds} seeds)
+                          </span>
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2 w-full sm:w-auto">
+                        {torrent.download_url && (
+                          <a
+                            href={torrent.download_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="glass-chip inline-flex items-center justify-center gap-2 rounded-full font-semibold text-white hover:bg-white/15 active:scale-[0.97] transition-all flex-1 sm:flex-initial px-3.5 py-2 text-xs sm:text-sm"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>.torrent</span>
+                          </a>
+                        )}
+                        {torrent.magnetLink && (
+                          <>
+                            <a
+                              href={torrent.magnetLink}
+                              rel="noopener noreferrer"
+                              className="btn-primary flex-1 sm:flex-initial px-4 py-2 text-xs sm:text-sm"
+                            >
+                              <Magnet className="w-3.5 h-3.5" />
+                              <span>Magnet Link</span>
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyMagnet(
+                                  torrent.magnetLink,
+                                  itemKey
+                                )
+                              }
+                              className="glass-chip inline-flex items-center justify-center rounded-full hover:bg-white/15 active:scale-[0.95] transition-all h-9 w-9 p-0 shrink-0"
+                              aria-label="Copy magnet link"
+                              title={
+                                isCopied ? "Copied!" : "Copy magnet link"
+                              }
+                            >
+                              {isCopied ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5 text-neutral-300" />
+                              )}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -2,10 +2,12 @@ import { lazy, Suspense, useLayoutEffect } from "react";
 import { Routes, Route, useLocation, useNavigationType } from "react-router-dom";
 import { motion } from "framer-motion";
 import LiquidBackground from "./components/effects/LiquidBackground";
+import Snowfall from "./components/effects/Snowfall";
 import { HelmetProvider } from "react-helmet-async";
 import Header from "./components/Header";
 import Home from "./pages/Home";
 import VideoModal from "./components/common/VideoModal";
+import DonatePeek from "./components/common/DonatePeek";
 import { VideoModalProvider } from "./context/VideoModalContext";
 import { Toaster, type DefaultToastOptions } from "react-hot-toast";
 
@@ -17,7 +19,9 @@ const MyList = lazy(() => import("./pages/MyList"));
 const Search = lazy(() => import("./pages/Search"));
 const New = lazy(() => import("./pages/New"));
 const Info = lazy(() => import("./pages/Info"));
+const Anime = lazy(() => import("./pages/Anime"));
 const Sports = lazy(() => import("./pages/Sports"));
+const Reels = lazy(() => import("./pages/Reels"));
 const Donate = lazy(() => import("./pages/Donate"));
 const Blog = lazy(() => import("./pages/Blog"));
 const SubtitlePage = lazy(() => import("./pages/Subtitle"));
@@ -66,8 +70,10 @@ function AppContent() {
   return (
     <div className="relative min-h-screen">
       <LiquidBackground />
+      <Snowfall />
       <Header />
       <VideoModal />
+      <DonatePeek />
       <motion.main
         key={location.pathname}
         initial={{ opacity: 0 }}
@@ -90,7 +96,9 @@ function AppContent() {
             <Route path="/search" element={<Search />} />
             <Route path="/new" element={<New />} />
             <Route path="/subtitle" element={<SubtitlePage />} />
+            <Route path="/anime" element={<Anime />} />
             <Route path="/sports" element={<Sports />} />
+            <Route path="/reels" element={<Reels />} />
             <Route path="/donate" element={<Donate />} />
             <Route path="/blog" element={<Blog />} />
             <Route path="/info/:type/:id" element={<Info />} />

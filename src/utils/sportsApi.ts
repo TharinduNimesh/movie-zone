@@ -1,3 +1,11 @@
+export type ChannelCategory =
+  | "Football"
+  | "Cricket"
+  | "Basketball"
+  | "Motorsport"
+  | "Combat"
+  | "General";
+
 export interface SportsChannel {
   id: string;
   name: string;
@@ -5,6 +13,7 @@ export interface SportsChannel {
   group?: string;
   url: string;
   quality?: string;
+  category: ChannelCategory;
 }
 
 export interface SportsEvent {
@@ -27,8 +36,8 @@ export interface SportsEvent {
   strVideo?: string | null;
 }
 
-const CHANNELS_CACHE_KEY = "mz:sports:channels:v1";
-const EVENTS_CACHE_KEY = "mz:sports:events:v2";
+const CHANNELS_CACHE_KEY = "mz:sports:channels:v2";
+const EVENTS_CACHE_KEY = "mz:sports:events:v3";
 const CHANNELS_TTL_MS = 15 * 60 * 1000;
 const EVENTS_TTL_MS = 5 * 60 * 1000;
 
@@ -37,11 +46,42 @@ const SPORTS_PLAYLIST_URL =
 
 export const FEATURED_SPORTS = [
   "Soccer",
-  "Cricket",
-  "Motorsport",
   "Basketball",
+  "American Football",
+  "Motorsport",
   "Fighting",
 ] as const;
+
+export const CHANNEL_CATEGORIES: ReadonlyArray<"All" | "HD" | ChannelCategory> = [
+  "All",
+  "HD",
+  "Football",
+  "Cricket",
+  "Basketball",
+  "Motorsport",
+  "Combat",
+];
+
+function inferChannelCategory(name: string, group?: string): ChannelCategory {
+  const text = `${name} ${group || ""}`.toLowerCase();
+  if (/cricket|ipl|willow|ptv sports|ten sports|star sports/.test(text)) return "Cricket";
+  if (/football|soccer|premier|liga|calcio|bundesliga|uefa|fifa|gol|bein/.test(text)) return "Football";
+  if (/nba|basket|hoops/.test(text)) return "Basketball";
+  if (/f1|formula|moto|motor|racing|nascar|speed/.test(text)) return "Motorsport";
+  if (/ufc|mma|box|fight|wwe|wrestling|combat|glory/.test(text)) return "Combat";
+  return "General";
+}
+
+export function clearSportsCache(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(CHANNELS_CACHE_KEY);
+    const today = getTodayDateString();
+    window.sessionStorage.removeItem(`${EVENTS_CACHE_KEY}:${today}`);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function readSessionCache<T>(key: string): T | null {
   if (typeof window === "undefined") return null;
@@ -121,6 +161,7 @@ function parseM3uPlaylist(m3uText: string): SportsChannel[] {
         logo: pendingMeta.logo,
         group: pendingMeta.group,
         quality: pendingMeta.quality,
+        category: inferChannelCategory(pendingMeta.name, pendingMeta.group),
         url: line,
       });
     }
@@ -194,9 +235,24 @@ const ESPN_SCOREBOARD_ENDPOINTS: Array<{ sport: string; league: string; url: str
     url: "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/scoreboard",
   },
   {
+    sport: "Soccer",
+    league: "Serie A",
+    url: "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/scoreboard",
+  },
+  {
+    sport: "Soccer",
+    league: "Bundesliga",
+    url: "https://site.api.espn.com/apis/site/v2/sports/soccer/ger.1/scoreboard",
+  },
+  {
     sport: "Basketball",
     league: "NBA",
     url: "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard",
+  },
+  {
+    sport: "American Football",
+    league: "NFL",
+    url: "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard",
   },
   {
     sport: "Motorsport",

@@ -13,6 +13,7 @@ import { DownloadSection } from "../components/info/DownloadSection";
 import Row from "../components/Row";
 import { getStreamSources } from "../utils/streamSources";
 import { isInList, subscribeToList } from "../utils/localList";
+import { selectBestShortVideo } from "../utils/clipsApi";
 
 const INFO_CACHE_MAX = 30;
 
@@ -187,12 +188,8 @@ function Info() {
           backdrop_path: bestBackdrop,
         };
 
-        const foundTrailer = data.videos?.results?.find(
-          (video: { type: string; site: string; key: string }) =>
-            video.type === "Trailer" &&
-            (video.site === "YouTube" || video.site === "Vimeo")
-        );
-        const trailerKey = foundTrailer ? foundTrailer.key : null;
+        const foundVideo = selectBestShortVideo(data.videos?.results);
+        const trailerKey = foundVideo ? foundVideo.key : null;
 
         setInfoContentCache(key, {
           content: transformedContent,
@@ -252,13 +249,20 @@ function Info() {
         videoSourceOptions.find((s) => s.key === sourceType) ||
         videoSourceOptions[0];
 
+      const isTv = content.media_type === "tv";
       openModal(chosen.url, {
         title: content.title || content.name || "Now Playing",
         sources: videoSourceOptions,
         activeSourceKey: chosen.key,
+        mediaMeta: {
+          tmdbId: content.id,
+          imdbId: content.imdb_id,
+          type: isTv ? "tv" : "movie",
+          season: isTv ? selectedSeason : undefined,
+          episode: isTv ? episodeToPlay : undefined,
+        },
       });
 
-      const isTv = content.media_type === "tv";
       addToWatchHistory({
         id: content.id,
         title: content.title || content.name || "Untitled",

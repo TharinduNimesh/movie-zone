@@ -11,11 +11,17 @@ import {
   extractYouTubeId,
   preconnectOrigin,
 } from "../utils/streamPreconnect";
+import type {
+  StreamLookupParams,
+  SubtitleTrack,
+} from "../utils/streamAggregator";
 
 export interface VideoSourceOption {
   key: string;
   name: string;
   url: string;
+  streamType?: "hls" | "mp4" | "iframe";
+  quality?: string;
 }
 
 export interface OpenModalOptions {
@@ -23,6 +29,8 @@ export interface OpenModalOptions {
   sources?: VideoSourceOption[];
   activeSourceKey?: string;
   kind?: "stream" | "trailer" | "live";
+  subtitles?: SubtitleTrack[];
+  mediaMeta?: StreamLookupParams;
 }
 
 interface VideoModalState {
@@ -32,11 +40,17 @@ interface VideoModalState {
   sources: VideoSourceOption[];
   activeSourceKey: string;
   kind: "stream" | "trailer" | "live";
+  subtitles: SubtitleTrack[];
+  mediaMeta?: StreamLookupParams;
 }
 
 interface VideoModalActions {
   openModal: (url: string, options?: OpenModalOptions) => void;
   selectSource: (source: VideoSourceOption) => void;
+  applyDirectStreams: (
+    directSources: VideoSourceOption[],
+    subtitles: SubtitleTrack[]
+  ) => void;
   closeModal: () => void;
 }
 
@@ -55,6 +69,8 @@ export function VideoModalProvider({ children }: { children: ReactNode }) {
     sources: [],
     activeSourceKey: "",
     kind: "stream",
+    subtitles: [],
+    mediaMeta: undefined,
   });
 
   const openModal = useCallback((url: string, options?: OpenModalOptions) => {
@@ -84,6 +100,8 @@ export function VideoModalProvider({ children }: { children: ReactNode }) {
       sources: options?.sources || [],
       activeSourceKey: options?.activeSourceKey || "",
       kind: resolvedKind,
+      subtitles: options?.subtitles || [],
+      mediaMeta: options?.mediaMeta,
     });
   }, []);
 
@@ -96,6 +114,29 @@ export function VideoModalProvider({ children }: { children: ReactNode }) {
     }));
   }, []);
 
+  const applyDirectStreams = useCallback(
+    (directSources: VideoSourceOption[], subtitles: SubtitleTrack[]) => {
+      if (directSources.length === 0) return;
+      setState((prev) => {
+        if (!prev.isOpen) return prev;
+        const existingUrls = new Set(prev.sources.map((s) => s.url));
+        const fresh = directSources.filter((s) => !existingUrls.has(s.url));
+        if (fresh.length === 0 && subtitles.length === 0) return prev;
+        const merged = [...fresh, ...prev.sources];
+        const primary = fresh[0];
+        return {
+          ...prev,
+          sources: merged,
+          subtitles: subtitles.length > 0 ? subtitles : prev.subtitles,
+          ...(primary
+            ? { embedUrl: primary.url, activeSourceKey: primary.key }
+            : {}),
+        };
+      });
+    },
+    []
+  );
+
   const closeModal = useCallback(() => {
     setState((prev) => (prev.isOpen ? { ...prev, isOpen: false } : prev));
   }, []);
@@ -106,9 +147,10 @@ export function VideoModalProvider({ children }: { children: ReactNode }) {
     () => ({
       openModal,
       selectSource,
+      applyDirectStreams,
       closeModal,
     }),
-    [openModal, selectSource, closeModal]
+    [openModal, selectSource, applyDirectStreams, closeModal]
   );
 
   return (

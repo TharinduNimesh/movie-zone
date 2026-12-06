@@ -61,7 +61,7 @@ export function extractYouTubeId(urlOrId: string): string | null {
 export function buildYouTubeTrailerUrl(videoIdOrUrl: string): string {
   const id = extractYouTubeId(videoIdOrUrl);
   if (!id) return videoIdOrUrl;
-  return `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0&modestbranding=1&playsinline=1&iv_load_policy=3`;
+  return `https://www.youtube.com/embed/${id}?autoplay=1&rel=0&modestbranding=1&playsinline=1&iv_load_policy=3`;
 }
 
 export function getYouTubePosterUrl(videoId: string): string {

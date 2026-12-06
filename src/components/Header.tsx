@@ -1,11 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useNavigate, useLocation } from "react-router-dom";
 import {
+  CalendarDays,
+  ChevronDown,
+  Clapperboard,
   FilmIcon,
+  Heart,
   SearchIcon,
   XIcon,
 } from "lucide-react";
+import { FaDiscord, FaTelegramPlane } from "react-icons/fa";
 import { tmdbImage } from "@/utils/requests";
 import { Movie } from "../types/movie";
 import { MobileDock } from "./MobileDock";
@@ -47,6 +52,7 @@ function isAbortError(error: unknown, signal?: AbortSignal): boolean {
 function Header() {
   const [isScrolled, setIsScrolled] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [suggestions, setSuggestions] = useState<SearchResult[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -54,6 +60,12 @@ function Header() {
   const [searchTab, setSearchTab] = useState<"titles" | "companies">("titles");
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const navRef = useRef<HTMLElement | null>(null);
+  const navBtnRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const [navPill, setNavPill] = useState<{ left: number; width: number } | null>(
+    null
+  );
   const searchTabRef = useRef<"titles" | "companies">(searchTab);
   const companyQueryRef = useRef("");
   const navigate = useNavigate();
@@ -61,15 +73,63 @@ function Header() {
 
   const navigation = [
     { name: "Home", href: "/" },
-    { name: "TV Shows", href: "/tv" },
     { name: "Movies", href: "/movies" },
-    // { name: 'New & Popular', href: '/new' },
-    { name: "Coming Up", href: "/upcoming" },
-    { name: "My List", href: "/my-list" },
+    { name: "TV", href: "/tv" },
+    { name: "Anime", href: "/anime" },
     { name: "Sports", href: "/sports" },
-    // { name: "Blog", href: "/blog" },
-    { name: "Donate", href: "/donate" },
+    { name: "My List", href: "/my-list" },
   ];
+
+  const activeNavIndex = navigation.findIndex(
+    (item) => item.href === location.pathname
+  );
+
+  // Measure pill using nav-local offsetLeft/offsetWidth (immune to window.scrollTo)
+  useLayoutEffect(() => {
+    const updatePill = () => {
+      if (activeNavIndex < 0) {
+        setNavPill(null);
+        return;
+      }
+      const btn = navBtnRefs.current[activeNavIndex];
+      if (!btn) {
+        setNavPill(null);
+        return;
+      }
+      setNavPill({ left: btn.offsetLeft, width: btn.offsetWidth });
+    };
+
+    updatePill();
+    window.addEventListener("resize", updatePill, { passive: true });
+    return () => window.removeEventListener("resize", updatePill);
+  }, [activeNavIndex]);
+
+  const isMoreActive =
+    location.pathname === "/reels" ||
+    location.pathname === "/upcoming" ||
+    location.pathname === "/donate";
+
+  useEffect(() => {
+    setShowMoreMenu(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!showMoreMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setShowMoreMenu(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowMoreMenu(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    window.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      window.removeEventListener("keydown", handleKey);
+    };
+  }, [showMoreMenu]);
 
   useEffect(() => {
     searchTabRef.current = searchTab;
@@ -366,8 +426,14 @@ function Header() {
 
   const spring = { type: "spring", stiffness: 420, damping: 34, mass: 0.8 } as const;
 
+  const isReels = location.pathname === "/reels";
+
   return (
-    <header className="fixed top-0 left-0 right-0 z-50 block w-full px-0 py-3 lg:px-0 lg:py-3.5">
+    <header
+      className={`fixed top-0 left-0 right-0 z-50 w-full px-0 py-3 lg:px-0 lg:py-3.5 ${
+        isReels ? "hidden lg:block" : "block"
+      }`}
+    >
       {/* Seamless top scrim + feathered dark frosted glass when scrolled (no hard bottom line) */}
       <div
         aria-hidden
@@ -402,26 +468,34 @@ function Header() {
             </span>
           </motion.button>
 
-          {/* Desktop Navigation – sliding liquid pill */}
-          <nav className="relative hidden lg:flex items-center gap-0.5 rounded-full p-1">
-            {navigation.map((item) => {
-              const active = location.pathname === item.href;
+          {/* Desktop Navigation – sliding liquid pill (scroll-immune local coordinates) */}
+          <nav
+            ref={navRef}
+            className="relative hidden lg:flex items-center gap-0.5 rounded-full p-1"
+          >
+            {navPill && (
+              <motion.span
+                aria-hidden="true"
+                initial={false}
+                animate={{ x: navPill.left, width: navPill.width }}
+                transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                className="liquid-glass liquid-refract pointer-events-none absolute top-1 bottom-1 left-0 z-0 rounded-full !bg-white/[0.06]"
+              />
+            )}
+            {navigation.map((item, idx) => {
+              const active = idx === activeNavIndex;
               return (
                 <button
                   key={item.name}
+                  ref={(el) => {
+                    navBtnRefs.current[idx] = el;
+                  }}
                   onClick={() => navigate(item.href)}
-                  className={`relative rounded-full border-0 bg-transparent px-4 py-2 text-[15px] font-medium transition-colors duration-300 ${
+                  className={`relative z-10 whitespace-nowrap rounded-full border-0 bg-transparent px-3.5 py-1.5 text-sm font-medium transition-colors duration-300 ${
                     active ? "text-white" : "text-white/60 hover:text-white"
                   }`}
                 >
-                  {active && (
-                    <motion.span
-                      layoutId="nav-liquid-pill"
-                      transition={{ type: "spring", stiffness: 380, damping: 30 }}
-                      className="liquid-glass liquid-refract absolute inset-0 -z-0 rounded-full !bg-white/[0.06]"
-                    />
-                  )}
-                  <span className="relative z-10">{item.name}</span>
+                  {item.name}
                 </button>
               );
             })}
@@ -429,18 +503,125 @@ function Header() {
         </div>
 
         {/* Right side */}
-        <div className="flex items-center gap-2 sm:gap-4">
-          {/* Search Button (Mobile & Desktop) */}
+        <div className="flex items-center gap-2">
+          {/* Desktop "More" dropdown (Coming Up, Donate, Discord, Telegram) */}
+          <div className="relative hidden lg:block" ref={moreMenuRef}>
+            <motion.button
+              type="button"
+              whileHover={{ scale: 1.04 }}
+              whileTap={{ scale: 0.94 }}
+              transition={spring}
+              onClick={() => setShowMoreMenu((v) => !v)}
+              aria-expanded={showMoreMenu}
+              aria-haspopup="menu"
+              className={`liquid-glass liquid-refract flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-sm font-medium transition-colors ${
+                showMoreMenu || isMoreActive
+                  ? "text-white"
+                  : "text-white/80 hover:text-white"
+              }`}
+            >
+              <span>More</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                  showMoreMenu ? "rotate-180" : ""
+                }`}
+              />
+            </motion.button>
+
+            <AnimatePresence>
+              {showMoreMenu && (
+                <motion.div
+                  initial={{ opacity: 0, y: -6, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -6, scale: 0.96 }}
+                  transition={{ duration: 0.16, ease: [0.32, 0.72, 0, 1] }}
+                  role="menu"
+                  className="liquid-glass liquid-glass-strong absolute right-0 top-full mt-2.5 w-56 rounded-[24px] p-2 z-50 origin-top-right space-y-1"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => navigate("/reels")}
+                    className={`w-full flex items-center gap-2.5 rounded-[14px] px-3 py-2.5 text-sm font-medium transition-colors ${
+                      location.pathname === "/reels"
+                        ? "bg-white/15 text-white"
+                        : "text-neutral-200 hover:bg-white/10 hover:text-white"
+                    }`}
+                  >
+                    <Clapperboard className="h-4 w-4 text-sky-300" />
+                    <span>Clips &amp; Reels</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => navigate("/upcoming")}
+                    className={`w-full flex items-center gap-2.5 rounded-[14px] px-3 py-2.5 text-sm font-medium transition-colors ${
+                      location.pathname === "/upcoming"
+                        ? "bg-white/15 text-white"
+                        : "text-neutral-200 hover:bg-white/10 hover:text-white"
+                    }`}
+                  >
+                    <CalendarDays className="h-4 w-4 text-fuchsia-300" />
+                    <span>Coming Up</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => navigate("/donate")}
+                    className={`w-full flex items-center gap-2.5 rounded-[14px] px-3 py-2.5 text-sm font-medium transition-colors ${
+                      location.pathname === "/donate"
+                        ? "bg-white/15 text-white"
+                        : "text-neutral-200 hover:bg-white/10 hover:text-white"
+                    }`}
+                  >
+                    <Heart className="h-4 w-4 text-rose-400" />
+                    <span>Donate</span>
+                  </button>
+
+                  <div className="my-1.5 border-t border-white/10" />
+
+                  <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                    <a
+                      href="https://discord.gg/HdNtzXg22"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      role="menuitem"
+                      onClick={() => setShowMoreMenu(false)}
+                      className="flex items-center justify-center gap-1.5 rounded-[14px] bg-white/[0.06] border border-white/10 px-2.5 py-2 text-xs font-medium text-neutral-200 hover:bg-[#5865F2]/25 hover:border-[#5865F2]/40 hover:text-white transition-colors"
+                    >
+                      <FaDiscord className="h-4 w-4 text-[#7289DA]" />
+                      <span>Discord</span>
+                    </a>
+                    <a
+                      href="https://t.me/MovieZoneOfficialChannel"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      role="menuitem"
+                      onClick={() => setShowMoreMenu(false)}
+                      className="flex items-center justify-center gap-1.5 rounded-[14px] bg-white/[0.06] border border-white/10 px-2.5 py-2 text-xs font-medium text-neutral-200 hover:bg-[#26A5E4]/25 hover:border-[#26A5E4]/40 hover:text-white transition-colors"
+                    >
+                      <FaTelegramPlane className="h-3.5 w-3.5 text-[#29B6F6]" />
+                      <span>Telegram</span>
+                    </a>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
+          {/* Search Button (Compact orb on mobile, pill on sm+) */}
           <motion.button
             whileHover={{ scale: 1.05 }}
             whileTap={{ scale: 0.92 }}
             transition={spring}
-            className="liquid-glass liquid-refract flex h-9 lg:h-10 items-center gap-2 rounded-full px-3.5 sm:px-4 text-white/85 hover:text-white"
+            className="liquid-glass liquid-refract flex h-9 w-9 sm:w-auto lg:h-10 items-center justify-center gap-2 rounded-full sm:px-4 text-white/85 hover:text-white"
             onClick={() => setShowSearch(true)}
             aria-label="Search"
           >
             <SearchIcon className="h-[17px] w-[17px] lg:h-[18px] lg:w-[18px]" />
-            <span className="text-xs sm:text-sm font-medium">Search</span>
+            <span className="hidden sm:inline text-sm font-medium">Search</span>
           </motion.button>
         </div>
       </div>

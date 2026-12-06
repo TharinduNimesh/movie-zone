@@ -24,6 +24,11 @@ import {
   preconnectOrigin,
 } from "../../utils/streamPreconnect";
 import { isLowRamOrReducedMotion } from "../../utils/downloadCache";
+import {
+  fetchDirectStreams,
+  isDirectStreamUrl,
+} from "../../utils/streamAggregator";
+import CustomVideoPlayer from "./CustomVideoPlayer";
 
 interface DragPosition {
   right: number;
@@ -37,9 +42,18 @@ const IFRAME_MOUNT_DELAY_MS = 110;
 const SLOW_STREAM_HINT_MS = 5500;
 
 const VideoModal: React.FC = () => {
-  const { isOpen, embedUrl, title, sources, activeSourceKey, kind } =
-    useVideoModalState();
-  const { selectSource, closeModal } = useVideoModalActions();
+  const {
+    isOpen,
+    embedUrl,
+    title,
+    sources,
+    activeSourceKey,
+    kind,
+    subtitles,
+    mediaMeta,
+  } = useVideoModalState();
+  const { selectSource, applyDirectStreams, closeModal } =
+    useVideoModalActions();
 
   const [isMinimized, setIsMinimized] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -57,7 +71,6 @@ const VideoModal: React.FC = () => {
   }));
 
   const modalRef = useRef<HTMLDivElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
   const rafRef = useRef<number>(0);
   const wasOpenRef = useRef(false);
   const dragRef = useRef({
@@ -70,10 +83,21 @@ const VideoModal: React.FC = () => {
   });
 
   const reduceMotion = isLowRamOrReducedMotion();
-  const isHlsStream = useMemo(
-    () => /\.m3u8(\?.*)?$/i.test(embedUrl.trim()),
-    [embedUrl]
+  const activeSourceObj = useMemo(
+    () => sources.find((s) => s.key === activeSourceKey || s.url === embedUrl),
+    [sources, activeSourceKey, embedUrl]
   );
+  const isDirectStream = useMemo(
+    () =>
+      activeSourceObj?.streamType === "hls" ||
+      activeSourceObj?.streamType === "mp4" ||
+      isDirectStreamUrl(embedUrl),
+    [activeSourceObj?.streamType, embedUrl]
+  );
+  const directStreamType: "hls" | "mp4" =
+    activeSourceObj?.streamType === "mp4" || /\.mp4(\?.*)?$/i.test(embedUrl.trim())
+      ? "mp4"
+      : "hls";
   const youtubeId = useMemo(
     () => (kind === "trailer" ? extractYouTubeId(embedUrl) : null),
     [kind, embedUrl]
@@ -130,91 +154,39 @@ const VideoModal: React.FC = () => {
     preconnectOrigin(embedUrl);
   }, [isOpen, embedUrl, reloadNonce]);
 
-  // Lazy-load hls.js and attach to <video> only when playing an .m3u8 live stream
+  // Query /api/streams for direct ad-free HLS/MP4 sources when playing a movie/episode
   useEffect(() => {
-    if (!isOpen || !iframeMounted || !isHlsStream || !embedUrl) return;
-    const videoEl = videoRef.current;
-    if (!videoEl) return;
+    if (!isOpen || !mediaMeta) return;
+    const controller = new AbortController();
 
-    let cancelled = false;
-    let hlsInstance: { destroy: () => void } | null = null;
+    fetchDirectStreams(mediaMeta, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted || res.sources.length === 0) return;
+        const directOptions = res.sources.map((src) => ({
+          key: `direct-${src.id}`,
+          name: `${src.label}`,
+          url: src.url,
+          streamType: src.type,
+          quality: src.quality,
+        }));
+        applyDirectStreams(directOptions, res.subtitles);
+      })
+      .catch(() => {
+        // Fallback embeds remain active automatically
+      });
+
+    return () => controller.abort();
+  }, [isOpen, mediaMeta, applyDirectStreams]);
+
+  const handleDirectReady = useCallback(() => {
+    setIframeLoaded(true);
     setHlsError(null);
+  }, []);
 
-    const markReady = () => {
-      if (!cancelled) {
-        setIframeLoaded(true);
-        videoEl.play().catch(() => {
-          // Autoplay may be blocked if unmuted in some browsers; native controls remain available
-        });
-      }
-    };
-
-    const startHls = async () => {
-      if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
-        videoEl.src = embedUrl;
-        videoEl.addEventListener("loadedmetadata", markReady, { once: true });
-        videoEl.addEventListener(
-          "error",
-          () => {
-            if (!cancelled) {
-              setHlsError("Stream offline or blocked by broadcaster CORS.");
-              setIframeLoaded(true);
-            }
-          },
-          { once: true }
-        );
-        return;
-      }
-
-      try {
-        const { default: Hls } = await import("hls.js");
-        if (cancelled) return;
-        if (!Hls.isSupported()) {
-          setHlsError("HLS live playback is not supported in this browser.");
-          setIframeLoaded(true);
-          return;
-        }
-
-        const hls = new Hls({
-          enableWorker: true,
-          lowLatencyMode: true,
-          backBufferLength: 30,
-        });
-        hlsInstance = hls;
-        hls.loadSource(embedUrl);
-        hls.attachMedia(videoEl);
-        hls.on(Hls.Events.MANIFEST_PARSED, markReady);
-        hls.on(Hls.Events.ERROR, (_event, data) => {
-          if (!data.fatal || cancelled) return;
-          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-            setHlsError("Channel stream is currently offline or unreachable.");
-            setIframeLoaded(true);
-            hls.destroy();
-          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-            hls.recoverMediaError();
-          } else {
-            setHlsError("Unable to play this live stream.");
-            setIframeLoaded(true);
-            hls.destroy();
-          }
-        });
-      } catch {
-        if (!cancelled) {
-          setHlsError("Failed to initialize live stream player.");
-          setIframeLoaded(true);
-        }
-      }
-    };
-
-    startHls();
-
-    return () => {
-      cancelled = true;
-      hlsInstance?.destroy();
-      videoEl.removeAttribute("src");
-      videoEl.load();
-    };
-  }, [isOpen, iframeMounted, isHlsStream, embedUrl, reloadNonce]);
+  const handleDirectError = useCallback((message: string) => {
+    setHlsError(message);
+    setIframeLoaded(true);
+  }, []);
 
   // Surface quick server-switch hint if an embed takes too long to respond
   useEffect(() => {
@@ -818,16 +790,22 @@ const VideoModal: React.FC = () => {
                       )}
                     </div>
                   </div>
-                ) : iframeMounted && embedUrl && isHlsStream ? (
-                  <video
+                ) : iframeMounted && embedUrl && isDirectStream ? (
+                  <CustomVideoPlayer
                     key={`${embedUrl}-${reloadNonce}`}
-                    ref={videoRef}
-                    controls
-                    autoPlay
-                    playsInline
-                    className={`h-full w-full bg-black object-contain transition-opacity duration-300 ease-ios ${
-                      iframeLoaded ? "opacity-100" : "opacity-0"
-                    }`}
+                    src={embedUrl}
+                    streamType={directStreamType}
+                    subtitles={subtitles}
+                    isLive={isLive}
+                    mediaKey={
+                      mediaMeta
+                        ? `${mediaMeta.type}:${mediaMeta.tmdbId}${
+                            mediaMeta.season ? `:s${mediaMeta.season}e${mediaMeta.episode ?? 1}` : ""
+                          }`
+                        : undefined
+                    }
+                    onReady={handleDirectReady}
+                    onFatalError={handleDirectError}
                   />
                 ) : (
                   iframeMounted &&
@@ -858,7 +836,7 @@ const VideoModal: React.FC = () => {
                 {isDragging && <div className="absolute inset-0 z-20" />}
               </div>
 
-              {!isMinimized && !isTrailer && (
+              {!isMinimized && !isTrailer && !isDirectStream && (
                 <p className="px-2 pt-2 text-[11px] leading-relaxed text-neutral-400 sm:text-xs [@media(max-height:500px)]:hidden">
                   Not playing? Switch server above. Ads come from the video
                   server, so we can't remove them. An ad blocker like{" "}

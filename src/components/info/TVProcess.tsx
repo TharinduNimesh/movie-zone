@@ -65,28 +65,41 @@ function parseQuality(title: string): string {
   return "Unknown";
 }
 
+const EZTV_TRACKERS = [
+  "udp://tracker.opentrackr.org:1337/announce",
+  "udp://open.stealth.si:80/announce",
+  "udp://tracker.torrent.eu.org:451/announce",
+  "udp://exodus.desync.com:6969/announce",
+]
+  .map((t) => `tr=${encodeURIComponent(t)}`)
+  .join("&");
+
+function buildMagnetFallback(hash?: string, title?: string): string {
+  if (!hash) return "";
+  return `magnet:?xt=urn:btih:${hash}&dn=${encodeURIComponent(title || hash)}&${EZTV_TRACKERS}`;
+}
+
 function mergeEztvTorrents(
   base: GroupedShowTorrents,
   rawTorrents: EztvTorrent[]
-): GroupedShowTorrents {
-  const next: GroupedShowTorrents = {};
-  for (const sKey of Object.keys(base)) {
-    const sNum = Number(sKey);
-    next[sNum] = {};
-    for (const eKey of Object.keys(base[sNum])) {
-      next[sNum][Number(eKey)] = [...base[sNum][Number(eKey)]];
-    }
+): { grouped: GroupedShowTorrents; changed: boolean } {
+  if (!rawTorrents.length) {
+    return { grouped: base, changed: false };
   }
 
   const seenHashes = new Set<string>();
-  for (const sNum of Object.keys(next)) {
-    const eps = next[Number(sNum)];
-    for (const eNum of Object.keys(eps)) {
-      for (const item of eps[Number(eNum)]) {
+  for (const sKey of Object.keys(base)) {
+    const eps = base[Number(sKey)];
+    for (const eKey of Object.keys(eps)) {
+      for (const item of eps[Number(eKey)]) {
         if (item.hash) seenHashes.add(item.hash);
       }
     }
   }
+
+  let next: GroupedShowTorrents | null = null;
+  const touchedSeasons = new Set<number>();
+  const touchedEpisodes = new Map<number, Set<number>>();
 
   for (const t of rawTorrents) {
     const sNum = parseInt(t.season, 10);
@@ -95,11 +108,26 @@ function mergeEztvTorrents(
     if (t.hash && seenHashes.has(t.hash)) continue;
     if (t.hash) seenHashes.add(t.hash);
 
-    if (!next[sNum]) next[sNum] = {};
-    if (!next[sNum][eNum]) next[sNum][eNum] = [];
+    if (!next) {
+      next = { ...base };
+    }
+    if (!touchedSeasons.has(sNum)) {
+      touchedSeasons.add(sNum);
+      next[sNum] = base[sNum] ? { ...base[sNum] } : {};
+    }
+    let epSet = touchedEpisodes.get(sNum);
+    if (!epSet) {
+      epSet = new Set<number>();
+      touchedEpisodes.set(sNum, epSet);
+    }
+    if (!epSet.has(eNum)) {
+      epSet.add(eNum);
+      next[sNum][eNum] = base[sNum]?.[eNum] ? [...base[sNum][eNum]] : [];
+    }
 
     const quality = parseQuality(t.title);
     const sizeNum = parseInt(t.size_bytes, 10) || 0;
+    const magnetLink = t.magnet_url || buildMagnetFallback(t.hash, t.title);
 
     next[sNum][eNum].push({
       url: t.torrent_url,
@@ -116,7 +144,7 @@ function mergeEztvTorrents(
       resolution: quality,
       is_main_movie: false,
       download_url: t.torrent_url,
-      magnetLink: t.magnet_url,
+      magnetLink,
       trustScore: t.seeds > 50 ? 90 : t.seeds > 10 ? 70 : 50,
       size_bytes: sizeNum,
       date_uploaded: t.date_released_unix
@@ -125,14 +153,17 @@ function mergeEztvTorrents(
     });
   }
 
-  for (const sKey of Object.keys(next)) {
-    const sMap = next[Number(sKey)];
-    for (const eKey of Object.keys(sMap)) {
-      sMap[Number(eKey)].sort((a, b) => (b.seeds || 0) - (a.seeds || 0));
+  if (!next) {
+    return { grouped: base, changed: false };
+  }
+
+  for (const [sNum, epSet] of touchedEpisodes) {
+    for (const eNum of epSet) {
+      next[sNum][eNum].sort((a, b) => (b.seeds || 0) - (a.seeds || 0));
     }
   }
 
-  return next;
+  return { grouped: next, changed: true };
 }
 
 async function fetchSeasonEpisodesCached(
@@ -364,13 +395,20 @@ export const TVProcess = React.memo(
         try {
           const page1Res = await axios.get<EztvResponse>(
             `${EZTV_BASE_URL}/get-torrents?imdb_id=${numericImdbId}&limit=100&page=1`,
-            { signal }
+            { signal, timeout: 10000 }
           );
           if (signal.aborted) return;
 
-          const page1Torrents = page1Res.data?.torrents || [];
-          const totalCount = page1Res.data?.torrents_count || page1Torrents.length;
-          let merged = mergeEztvTorrents({}, page1Torrents);
+          if (!page1Res.data || typeof page1Res.data !== "object") {
+            setIsFetchingTorrents(false);
+            return;
+          }
+
+          const page1Torrents = Array.isArray(page1Res.data.torrents)
+            ? page1Res.data.torrents
+            : [];
+          const totalCount = page1Res.data.torrents_count || page1Torrents.length;
+          let { grouped: merged } = mergeEztvTorrents({}, page1Torrents);
           const totalPages = Math.min(
             EZTV_MAX_BG_PAGES,
             Math.ceil(totalCount / 100)
@@ -379,33 +417,44 @@ export const TVProcess = React.memo(
           torrentsBySeasonRef.current = merged;
           setTorrentsBySeason(merged);
           setIsFetchingTorrents(false);
-          eztvShowCache.set(numericImdbId, {
-            grouped: merged,
-            complete: totalPages <= 1,
-          });
+          if (page1Torrents.length > 0) {
+            eztvShowCache.set(numericImdbId, {
+              grouped: merged,
+              complete: totalPages <= 1,
+            });
+          }
 
           // Silently load remaining EZTV pages in the background for multi-season shows
           if (totalPages > 1) {
+            let bgChanged = false;
             for (let page = 2; page <= totalPages; page++) {
               if (signal.aborted) return;
               try {
                 const res = await axios.get<EztvResponse>(
                   `${EZTV_BASE_URL}/get-torrents?imdb_id=${numericImdbId}&limit=100&page=${page}`,
-                  { signal }
+                  { signal, timeout: 10000 }
                 );
                 if (signal.aborted) return;
-                const more = res.data?.torrents || [];
+                const more = Array.isArray(res.data?.torrents)
+                  ? res.data.torrents
+                  : [];
                 if (!more.length) break;
-                merged = mergeEztvTorrents(merged, more);
-                torrentsBySeasonRef.current = merged;
-                setTorrentsBySeason(merged);
-                eztvShowCache.set(numericImdbId, {
-                  grouped: merged,
-                  complete: page === totalPages,
-                });
+                const nextMerge = mergeEztvTorrents(merged, more);
+                if (nextMerge.changed) {
+                  merged = nextMerge.grouped;
+                  bgChanged = true;
+                }
               } catch {
                 break;
               }
+            }
+            if (!signal.aborted && bgChanged) {
+              torrentsBySeasonRef.current = merged;
+              setTorrentsBySeason(merged);
+              eztvShowCache.set(numericImdbId, {
+                grouped: merged,
+                complete: true,
+              });
             }
           }
         } catch (err) {
