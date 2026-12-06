@@ -202,6 +202,7 @@ function mediaDevPlugin(): Plugin {
 
           const season = parsed.searchParams.get('season');
           const episode = parsed.searchParams.get('episode');
+          const title = (parsed.searchParams.get('title') || '').trim();
           const sources: Array<{
             id: string;
             label: string;
@@ -368,6 +369,64 @@ function mediaDevPlugin(): Plugin {
                 break;
               } catch {
                 // Try next embed candidate
+              }
+            }
+
+            if (sources.length === 0 && title) {
+              try {
+                const { getFlixHQMovieStream, getAnimeEpisodeStream } = (await import(
+                  './providers/consumet.js'
+                )) as {
+                  getFlixHQMovieStream: (movieTitle: string) => Promise<{
+                    headers?: Record<string, string>;
+                    sources?: Array<{ url?: string; isM3U8?: boolean; quality?: string }>;
+                    subtitles?: Array<{ url?: string; lang?: string }>;
+                  } | null>;
+                  getAnimeEpisodeStream: (
+                    animeTitle: string,
+                    episodeNumber?: number
+                  ) => Promise<{
+                    headers?: Record<string, string>;
+                    sources?: Array<{ url?: string; isM3U8?: boolean; quality?: string }>;
+                    subtitles?: Array<{ url?: string; lang?: string }>;
+                  } | null>;
+                };
+
+                const consumetRes =
+                  type === 'tv'
+                    ? await getAnimeEpisodeStream(title, Number(episode || 1))
+                    : await getFlixHQMovieStream(title);
+
+                if (consumetRes?.sources?.length) {
+                  const hdrs = consumetRes.headers || {};
+                  consumetRes.sources.forEach((s, idx) => {
+                    if (!s?.url) return;
+                    const format: 'hls' | 'mp4' =
+                      s.isM3U8 || /\.m3u8(\?|$)/i.test(s.url) ? 'hls' : 'mp4';
+                    const quality = s.quality || 'Auto';
+                    sources.push({
+                      id: `consumet-${idx + 1}`,
+                      label: `${type === 'tv' ? 'HiAnime' : 'FlixHQ'} ${quality} (${format.toUpperCase()})`,
+                      url: buildHlsProxyUrl(s.url, undefined, undefined, hdrs),
+                      format,
+                      quality,
+                    });
+                  });
+
+                  const seenSubs = new Set<string>(subtitles.map((s) => s.url));
+                  (consumetRes.subtitles || []).forEach((sub, idx) => {
+                    if (!sub?.url || seenSubs.has(sub.url)) return;
+                    seenSubs.add(sub.url);
+                    const langLabel = sub.lang || `Subtitle ${idx + 1}`;
+                    subtitles.push({
+                      lang: langLabel.slice(0, 12),
+                      label: langLabel,
+                      url: buildHlsProxyUrl(sub.url, undefined, undefined, hdrs),
+                    });
+                  });
+                }
+              } catch {
+                // Consumet fallback failed; continue gracefully
               }
             }
 

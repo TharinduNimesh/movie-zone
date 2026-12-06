@@ -11,6 +11,7 @@
     "server": "tsx src/server/index.ts"
   },
   "dependencies": {
+    "@consumet/extensions": "^1.8.8",
     "@emailjs/browser": "^4.4.1",
     "@emotion/react": "^11.13.5",
     "@emotion/styled": "^11.13.5",

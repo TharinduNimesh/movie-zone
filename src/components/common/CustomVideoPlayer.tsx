@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Captions,
   FastForward,
+  Languages,
+  Loader2,
   Maximize,
   Minimize,
   Pause,
@@ -10,11 +12,13 @@ import {
   RotateCw,
   Settings,
   SkipForward,
+  Upload,
   Volume2,
   VolumeX,
 } from "lucide-react";
 import type Hls from "hls.js";
 import type { SubtitleTrack } from "../../utils/streamAggregator";
+import { translateSubtitleTrackToSinhala } from "../../utils/subtitleTranslator";
 
 interface QualityLevel {
   index: number; // -1 for Auto
@@ -23,11 +27,33 @@ interface QualityLevel {
 
 type SubtitleSize = "sm" | "md" | "lg";
 type SubtitleBgOpacity = "0" | "0.5" | "0.85";
+type SubtitleColor = "#ffffff" | "#fde047" | "#67e8f9" | "#86efac" | "#f9a8d4";
+type SubtitleAlign = "left" | "center" | "right";
 
 interface SubtitlePrefs {
   size: SubtitleSize;
   bgOpacity: SubtitleBgOpacity;
+  color: SubtitleColor;
+  /** 0 = bottom, 75 = near top */
+  positionY: number;
+  align: SubtitleAlign;
 }
+
+const SUBTITLE_COLORS: Array<{ value: SubtitleColor; label: string }> = [
+  { value: "#ffffff", label: "White" },
+  { value: "#fde047", label: "Yellow" },
+  { value: "#67e8f9", label: "Cyan" },
+  { value: "#86efac", label: "Mint" },
+  { value: "#f9a8d4", label: "Pink" },
+];
+
+const DEFAULT_SUBTITLE_PREFS: SubtitlePrefs = {
+  size: "md",
+  bgOpacity: "0.5",
+  color: "#ffffff",
+  positionY: 8,
+  align: "center",
+};
 
 export interface ExternalQualitySource {
   key: string;
@@ -74,20 +100,36 @@ function readSavedProgress(mediaKey?: string): number {
     if (!raw) return 0;
     const map = JSON.parse(raw) as Record<string, { t: number; ts: number }>;
     const entry = map[mediaKey];
-    return entry && typeof entry.t === "number" && entry.t > 10 ? entry.t : 0;
+    return entry && typeof entry.t === "number" && entry.t > 5 ? entry.t : 0;
   } catch {
     return 0;
+  }
+}
+
+function clearSavedProgress(mediaKey: string): void {
+  if (!mediaKey || typeof window === "undefined") return;
+  try {
+    const raw = window.localStorage.getItem(PROGRESS_STORAGE_KEY);
+    if (!raw) return;
+    const map = JSON.parse(raw) as Record<string, { t: number; ts: number }>;
+    delete map[mediaKey];
+    window.localStorage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors
   }
 }
 
 function writeSavedProgress(mediaKey: string, seconds: number, duration: number): void {
   if (!mediaKey || typeof window === "undefined" || !Number.isFinite(seconds)) return;
   try {
+    // Never overwrite/wipe existing progress with 0 on unmount/error
+    if (seconds < 5) return;
+
     const raw = window.localStorage.getItem(PROGRESS_STORAGE_KEY);
     const map: Record<string, { t: number; ts: number }> = raw ? JSON.parse(raw) : {};
 
-    // Clear if finished (> 95% watched) or barely started (< 10s)
-    if (seconds < 10 || (duration > 0 && seconds / duration > 0.95)) {
+    // Clear only when the viewer has genuinely finished (> 95% watched)
+    if (duration > 0 && Number.isFinite(duration) && seconds / duration > 0.95) {
       delete map[mediaKey];
     } else {
       map[mediaKey] = { t: Math.floor(seconds), ts: Date.now() };
@@ -106,21 +148,42 @@ function writeSavedProgress(mediaKey: string, seconds: number, duration: number)
 }
 
 function readSubtitlePrefs(): SubtitlePrefs {
-  if (typeof window === "undefined") return { size: "md", bgOpacity: "0.5" };
+  if (typeof window === "undefined") return { ...DEFAULT_SUBTITLE_PREFS };
   try {
     const raw = window.localStorage.getItem(SUBTITLE_PREFS_KEY);
-    if (!raw) return { size: "md", bgOpacity: "0.5" };
+    if (!raw) return { ...DEFAULT_SUBTITLE_PREFS };
     const parsed = JSON.parse(raw) as Partial<SubtitlePrefs>;
+    const validColor = SUBTITLE_COLORS.some((c) => c.value === parsed.color)
+      ? (parsed.color as SubtitleColor)
+      : DEFAULT_SUBTITLE_PREFS.color;
+    const validAlign: SubtitleAlign =
+      parsed.align === "left" || parsed.align === "right" ? parsed.align : "center";
+    const posY =
+      typeof parsed.positionY === "number" && Number.isFinite(parsed.positionY)
+        ? Math.max(0, Math.min(75, Math.round(parsed.positionY)))
+        : DEFAULT_SUBTITLE_PREFS.positionY;
     return {
       size: parsed.size === "sm" || parsed.size === "lg" ? parsed.size : "md",
       bgOpacity:
         parsed.bgOpacity === "0" || parsed.bgOpacity === "0.85"
           ? parsed.bgOpacity
           : "0.5",
+      color: validColor,
+      positionY: posY,
+      align: validAlign,
     };
   } catch {
-    return { size: "md", bgOpacity: "0.5" };
+    return { ...DEFAULT_SUBTITLE_PREFS };
   }
+}
+
+function convertSrtToVtt(raw: string): string {
+  const cleaned = raw.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+  if (cleaned.trimStart().startsWith("WEBVTT")) return cleaned;
+  return (
+    "WEBVTT\n\n" +
+    cleaned.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2")
+  );
 }
 
 function formatTime(seconds: number): string {
@@ -154,6 +217,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const hlsRef = useRef<Hls | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const lastSavedAtRef = useRef<number>(0);
+  const latestTimeRef = useRef<number>(0);
+  const latestDurationRef = useRef<number>(0);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(true);
@@ -172,9 +237,141 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const [activeQuality, setActiveQuality] = useState<number>(-1);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [activeSubIndex, setActiveSubIndex] = useState<number>(-1);
+  const [uploadedSubtitles, setUploadedSubtitles] = useState<SubtitleTrack[]>(
+    []
+  );
+  const [isTranslatingSi, setIsTranslatingSi] = useState(false);
+  const [translateProgress, setTranslateProgress] = useState(0);
+  const [translateError, setTranslateError] = useState<string | null>(null);
+  const [subSyncOffset, setSubSyncOffset] = useState<number>(0);
+  const [hoverSeek, setHoverSeek] = useState<{ pct: number; time: number } | null>(
+    null
+  );
+  const [skipFeedback, setSkipFeedback] = useState<{
+    side: "left" | "right";
+    label: string;
+    nonce: number;
+  } | null>(null);
+  const skipFeedbackTimerRef = useRef<number | null>(null);
+  const clickTimerRef = useRef<number | null>(null);
+  const originalCueTimesRef = useRef<WeakMap<VTTCue, { start: number; end: number }>>(
+    new WeakMap()
+  );
+  const subFileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadedUrlsRef = useRef<string[]>([]);
+  const translateAbortRef = useRef<AbortController | null>(null);
   const [subPrefs, setSubPrefs] = useState<SubtitlePrefs>(() =>
     readSubtitlePrefs()
   );
+
+  const allSubtitles = useMemo(
+    () => [...subtitles, ...uploadedSubtitles],
+    [subtitles, uploadedSubtitles]
+  );
+
+  useEffect(() => {
+    return () => {
+      translateAbortRef.current?.abort();
+      if (skipFeedbackTimerRef.current !== null) {
+        window.clearTimeout(skipFeedbackTimerRef.current);
+      }
+      if (clickTimerRef.current !== null) {
+        window.clearTimeout(clickTimerRef.current);
+      }
+      uploadedUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+      uploadedUrlsRef.current = [];
+    };
+  }, []);
+
+  const handleTranslateToSinhala = async () => {
+    if (isTranslatingSi) return;
+
+    // If Sinhala (Auto) was already generated for this video, select it immediately
+    const existingIdx = allSubtitles.findIndex(
+      (s) => s.lang === "si" && s.label === "සිංහල (Auto)"
+    );
+    if (existingIdx >= 0) {
+      setActiveSubIndex(existingIdx);
+      setOpenMenu(null);
+      return;
+    }
+
+    // Pick currently active subtitle, or English track, or first available track
+    const sourceTrack =
+      (activeSubIndex >= 0 ? allSubtitles[activeSubIndex] : undefined) ||
+      allSubtitles.find(
+        (s) => /\b(en|eng|english)\b/i.test(`${s.lang} ${s.label}`)
+      ) ||
+      allSubtitles[0];
+
+    if (!sourceTrack?.url) return;
+
+    translateAbortRef.current?.abort();
+    const controller = new AbortController();
+    translateAbortRef.current = controller;
+
+    setIsTranslatingSi(true);
+    setTranslateProgress(0);
+    setTranslateError(null);
+
+    try {
+      const vttText = await translateSubtitleTrackToSinhala(
+        sourceTrack.url,
+        (pct) => setTranslateProgress(pct),
+        controller.signal
+      );
+      if (controller.signal.aborted) return;
+
+      const blobUrl = URL.createObjectURL(
+        new Blob([vttText], { type: "text/vtt;charset=utf-8" })
+      );
+      uploadedUrlsRef.current.push(blobUrl);
+
+      const nextIndex = subtitles.length + uploadedSubtitles.length;
+      setUploadedSubtitles((prev) => [
+        ...prev,
+        { lang: "si", label: "සිංහල (Auto)", url: blobUrl },
+      ]);
+      setActiveSubIndex(nextIndex);
+      setOpenMenu(null);
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setTranslateError(
+          err instanceof Error ? err.message : "Translation failed"
+        );
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setIsTranslatingSi(false);
+      }
+    }
+  };
+
+  const handleSubtitleUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const rawText = await file.text();
+      const vttText = convertSrtToVtt(rawText);
+      const blobUrl = URL.createObjectURL(
+        new Blob([vttText], { type: "text/vtt;charset=utf-8" })
+      );
+      uploadedUrlsRef.current.push(blobUrl);
+      const cleanLabel = file.name.replace(/\.(srt|vtt)$/i, "") || "Uploaded Sub";
+      const nextIndex = subtitles.length + uploadedSubtitles.length;
+      setUploadedSubtitles((prev) => [
+        ...prev,
+        { lang: "custom", label: `${cleanLabel} (Local)`, url: blobUrl },
+      ]);
+      setActiveSubIndex(nextIndex);
+      setOpenMenu(null);
+    } catch {
+      // Ignore unreadable subtitle files
+    }
+  };
   const [openMenu, setOpenMenu] = useState<"quality" | "speed" | "subs" | null>(
     null
   );
@@ -210,7 +407,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   };
 
   const GLASS_MENU_CLASS =
-    "absolute right-0 bottom-full mb-2.5 rounded-2xl bg-[#0e0e15]/80 backdrop-blur-2xl border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_24px_56px_-12px_rgba(0,0,0,0.92)]";
+    "absolute right-0 bottom-full mb-1.5 sm:mb-2.5 max-h-40 sm:max-h-80 overflow-y-auto overscroll-contain rounded-2xl bg-[#0e0e15]/88 backdrop-blur-2xl border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_24px_56px_-12px_rgba(0,0,0,0.92)]";
   const GLASS_ITEM_ACTIVE =
     "bg-white/[0.14] border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] text-white font-semibold";
   const GLASS_ITEM_IDLE =
@@ -243,15 +440,37 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     }, 2800);
   }, []);
 
+  // Persist playback progress on unmount, tab close, refresh, or page backgrounding
   useEffect(() => {
-    const videoEl = videoRef.current;
+    const flushProgress = () => {
+      if (!mediaKey || isLive) return;
+      const v = videoRef.current;
+      const t = v && v.currentTime > 5 ? v.currentTime : latestTimeRef.current;
+      const d =
+        v && Number.isFinite(v.duration) && v.duration > 0
+          ? v.duration
+          : latestDurationRef.current;
+      if (t > 5) {
+        writeSavedProgress(mediaKey, t, d);
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushProgress();
+    };
+
+    window.addEventListener("pagehide", flushProgress);
+    window.addEventListener("beforeunload", flushProgress);
+    document.addEventListener("visibilitychange", onVisibility);
+
     return () => {
       if (hideTimerRef.current !== null) {
         window.clearTimeout(hideTimerRef.current);
       }
-      if (mediaKey && !isLive && videoEl) {
-        writeSavedProgress(mediaKey, videoEl.currentTime, videoEl.duration);
-      }
+      window.removeEventListener("pagehide", flushProgress);
+      window.removeEventListener("beforeunload", flushProgress);
+      document.removeEventListener("visibilitychange", onVisibility);
+      flushProgress();
     };
   }, [mediaKey, isLive]);
 
@@ -261,6 +480,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     if (!video || !src) return;
 
     let cancelled = false;
+    let hasResumed = false;
     let resumeToastTimer: number | null = null;
     setIsBuffering(true);
     setQualityLevels([{ index: -1, label: "Auto" }]);
@@ -268,19 +488,33 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     setResumedLabel(null);
 
     const applyResumeIfSaved = () => {
-      if (isLive || !mediaKey) return;
+      if (cancelled || hasResumed || isLive || !mediaKey) return;
       const saved = readSavedProgress(mediaKey);
-      if (
-        saved > 10 &&
-        Number.isFinite(video.duration) &&
-        saved < video.duration - 15
-      ) {
-        video.currentTime = saved;
-        setCurrentTime(saved);
-        setResumedLabel(`Resumed from ${formatTime(saved)}`);
-        resumeToastTimer = window.setTimeout(() => setResumedLabel(null), 3200);
+      if (saved <= 5) {
+        hasResumed = true;
+        return;
       }
+      const dur = video.duration;
+      const hasFiniteDur = Number.isFinite(dur) && dur > 0;
+      if (hasFiniteDur && saved >= dur - 15) {
+        hasResumed = true;
+        return;
+      }
+      if (video.readyState < 1 && !hasFiniteDur) return;
+
+      hasResumed = true;
+      video.currentTime = saved;
+      latestTimeRef.current = saved;
+      setCurrentTime(saved);
+      setResumedLabel(`Resumed from ${formatTime(saved)}`);
+      if (resumeToastTimer !== null) window.clearTimeout(resumeToastTimer);
+      resumeToastTimer = window.setTimeout(() => setResumedLabel(null), 5000);
     };
+
+    const onCanResume = () => applyResumeIfSaved();
+    video.addEventListener("loadedmetadata", onCanResume);
+    video.addEventListener("durationchange", onCanResume);
+    video.addEventListener("canplay", onCanResume);
 
     const markReady = () => {
       if (cancelled) return;
@@ -306,6 +540,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       return () => {
         cancelled = true;
         if (resumeToastTimer !== null) window.clearTimeout(resumeToastTimer);
+        video.removeEventListener("loadedmetadata", onCanResume);
+        video.removeEventListener("durationchange", onCanResume);
+        video.removeEventListener("canplay", onCanResume);
         video.removeEventListener("loadedmetadata", onLoaded);
         video.removeEventListener("error", onError);
         video.removeAttribute("src");
@@ -328,6 +565,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       return () => {
         cancelled = true;
         if (resumeToastTimer !== null) window.clearTimeout(resumeToastTimer);
+        video.removeEventListener("loadedmetadata", onCanResume);
+        video.removeEventListener("durationchange", onCanResume);
+        video.removeEventListener("canplay", onCanResume);
         video.removeEventListener("loadedmetadata", onLoaded);
         video.removeEventListener("error", onError);
         video.removeAttribute("src");
@@ -399,6 +639,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     return () => {
       cancelled = true;
       if (resumeToastTimer !== null) window.clearTimeout(resumeToastTimer);
+      video.removeEventListener("loadedmetadata", onCanResume);
+      video.removeEventListener("durationchange", onCanResume);
+      video.removeEventListener("canplay", onCanResume);
       hlsRef.current?.destroy();
       hlsRef.current = null;
       video.removeAttribute("src");
@@ -406,15 +649,76 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     };
   }, [src, isHls, isLive, mediaKey, onReady, onFatalError]);
 
-  // Sync HTML5 textTracks when subtitle selection changes
+  // Reset subtitle sync offset when switching subtitle tracks
+  useEffect(() => {
+    setSubSyncOffset(0);
+  }, [activeSubIndex]);
+
+  // Sync HTML5 textTracks + apply live subtitle sync offset & cue position/alignment
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    const tracks = video.textTracks;
-    for (let i = 0; i < tracks.length; i++) {
-      tracks[i].mode = i === activeSubIndex ? "showing" : "hidden";
-    }
-  }, [activeSubIndex, subtitles]);
+
+    const applyCueLayoutAndSync = (track: TextTrack) => {
+      const cues = track.cues;
+      if (!cues) return;
+      const linePct = Math.max(8, Math.min(92, 92 - subPrefs.positionY));
+      const posPct =
+        subPrefs.align === "left" ? 10 : subPrefs.align === "right" ? 90 : 50;
+
+      for (let j = 0; j < cues.length; j++) {
+        const cue = cues[j] as VTTCue;
+        if (!cue) continue;
+
+        let orig = originalCueTimesRef.current.get(cue);
+        if (!orig) {
+          orig = { start: cue.startTime, end: cue.endTime };
+          originalCueTimesRef.current.set(cue, orig);
+        }
+        const nextStart = Math.max(0, orig.start + subSyncOffset);
+        const nextEnd = Math.max(nextStart + 0.1, orig.end + subSyncOffset);
+        if (cue.startTime !== nextStart) cue.startTime = nextStart;
+        if (cue.endTime !== nextEnd) cue.endTime = nextEnd;
+
+        try {
+          cue.snapToLines = false;
+          cue.line = linePct;
+          cue.align = subPrefs.align;
+          cue.position = posPct;
+        } catch {
+          // Some browsers restrict certain cue properties
+        }
+      }
+    };
+
+    const sync = () => {
+      const tracks = video.textTracks;
+      for (let i = 0; i < tracks.length; i++) {
+        const isActive = i === activeSubIndex;
+        tracks[i].mode = isActive ? "showing" : "hidden";
+        if (isActive) {
+          applyCueLayoutAndSync(tracks[i]);
+        }
+      }
+    };
+
+    sync();
+    const raf = window.requestAnimationFrame(sync);
+    const timer = window.setTimeout(sync, 350);
+
+    const activeTrack =
+      activeSubIndex >= 0 ? video.textTracks[activeSubIndex] : undefined;
+    const onCueChange = () => {
+      if (activeTrack) applyCueLayoutAndSync(activeTrack);
+    };
+    activeTrack?.addEventListener("cuechange", onCueChange);
+
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+      activeTrack?.removeEventListener("cuechange", onCueChange);
+    };
+  }, [activeSubIndex, allSubtitles, subSyncOffset, subPrefs.positionY, subPrefs.align]);
 
   // Track fullscreen state
   useEffect(() => {
@@ -436,14 +740,65 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     bumpControls();
   }, [bumpControls]);
 
+  const triggerSkipFeedback = useCallback((delta: number) => {
+    setSkipFeedback({
+      side: delta < 0 ? "left" : "right",
+      label: delta < 0 ? `${delta}s` : `+${delta}s`,
+      nonce: Date.now(),
+    });
+    if (skipFeedbackTimerRef.current !== null) {
+      window.clearTimeout(skipFeedbackTimerRef.current);
+    }
+    skipFeedbackTimerRef.current = window.setTimeout(() => {
+      setSkipFeedback(null);
+    }, 650);
+  }, []);
+
   const skip = useCallback(
     (delta: number) => {
       const v = videoRef.current;
       if (!v || isLive) return;
       v.currentTime = Math.max(0, Math.min(v.duration || 0, v.currentTime + delta));
+      triggerSkipFeedback(delta);
       bumpControls();
     },
-    [isLive, bumpControls]
+    [isLive, bumpControls, triggerSkipFeedback]
+  );
+
+  const handleVideoClick = useCallback(() => {
+    if (clickTimerRef.current !== null) {
+      window.clearTimeout(clickTimerRef.current);
+    }
+    clickTimerRef.current = window.setTimeout(() => {
+      clickTimerRef.current = null;
+      togglePlay();
+    }, 200);
+  }, [togglePlay]);
+
+  const handleVideoDoubleClick = useCallback(
+    (e: React.MouseEvent<HTMLVideoElement>) => {
+      if (clickTimerRef.current !== null) {
+        window.clearTimeout(clickTimerRef.current);
+        clickTimerRef.current = null;
+      }
+      const rect = e.currentTarget.getBoundingClientRect();
+      const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+      if (!isLive && relX < 0.32) {
+        skip(-10);
+      } else if (!isLive && relX > 0.68) {
+        skip(10);
+      } else {
+        const el = containerRef.current;
+        if (!el) return;
+        if (!document.fullscreenElement) {
+          el.requestFullscreen?.().catch(() => {});
+        } else {
+          document.exitFullscreen?.().catch(() => {});
+        }
+        bumpControls();
+      }
+    },
+    [isLive, skip, bumpControls]
   );
 
   const handleSkipIntro = useCallback(() => {
@@ -566,15 +921,17 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           setOpenMenu(null);
         }
       }}
-      className="relative h-full w-full bg-black select-none group"
+      className={`relative h-full w-full bg-black select-none group ${
+        !showControls && isPlaying ? "cursor-none" : ""
+      }`}
     >
       {/* Dynamic WebVTT cue styling */}
       <style>{`
         .mz-custom-video::cue {
           font-size: ${SUBTITLE_FONT_SIZES[subPrefs.size]};
           background-color: rgba(0, 0, 0, ${subPrefs.bgOpacity});
-          color: #ffffff;
-          text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+          color: ${subPrefs.color};
+          text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
           line-height: 1.4;
         }
       `}</style>
@@ -583,8 +940,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         ref={videoRef}
         playsInline
         crossOrigin="anonymous"
-        onClick={togglePlay}
-        onDoubleClick={toggleFullscreen}
+        onClick={handleVideoClick}
+        onDoubleClick={handleVideoDoubleClick}
         onPlay={() => setIsPlaying(true)}
         onPause={() => {
           setIsPlaying(false);
@@ -603,16 +960,28 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           const v = videoRef.current;
           if (!v) return;
           setCurrentTime(v.currentTime);
+          if (v.currentTime > 5) {
+            latestTimeRef.current = v.currentTime;
+          }
+          if (Number.isFinite(v.duration) && v.duration > 0) {
+            latestDurationRef.current = v.duration;
+          }
           if (v.buffered.length > 0) {
             setBufferedEnd(v.buffered.end(v.buffered.length - 1));
           }
           if (mediaKey && !isLive) {
             const now = Date.now();
-            if (now - lastSavedAtRef.current >= 5000) {
+            if (now - lastSavedAtRef.current >= 2000) {
               lastSavedAtRef.current = now;
               writeSavedProgress(mediaKey, v.currentTime, v.duration);
             }
           }
+        }}
+        onSeeked={() => {
+          const v = videoRef.current;
+          if (!v || !mediaKey || isLive) return;
+          latestTimeRef.current = v.currentTime;
+          writeSavedProgress(mediaKey, v.currentTime, v.duration);
         }}
         onDurationChange={() => {
           const v = videoRef.current;
@@ -620,11 +989,13 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
             setDuration(v.duration);
           }
         }}
-        className="mz-custom-video h-full w-full object-contain cursor-pointer"
+        className={`mz-custom-video h-full w-full object-contain ${
+          !showControls && isPlaying ? "cursor-none" : "cursor-pointer"
+        }`}
       >
-        {subtitles.map((sub, i) => (
+        {allSubtitles.map((sub, i) => (
           <track
-            key={`${sub.lang}-${i}`}
+            key={`${sub.url}-${i}`}
             kind="subtitles"
             src={sub.url}
             srcLang={sub.lang}
@@ -633,10 +1004,53 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         ))}
       </video>
 
-      {/* Resumed-from-timestamp pill */}
+      <input
+        ref={subFileInputRef}
+        type="file"
+        accept=".vtt,.srt,text/vtt,application/x-subrip"
+        onChange={handleSubtitleUpload}
+        className="hidden"
+        aria-label="Upload subtitle file"
+      />
+
+      {/* Liquid Glass ±10s Skip Feedback Ripple */}
+      {skipFeedback && (
+        <div
+          key={skipFeedback.nonce}
+          className={`pointer-events-none absolute top-1/2 -translate-y-1/2 z-20 flex flex-col items-center justify-center gap-0.5 sm:gap-1 h-14 w-14 sm:h-20 sm:w-20 rounded-full bg-[#0e0e15]/70 backdrop-blur-2xl border border-white/20 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_16px_40px_-8px_rgba(0,0,0,0.85)] animate-ping-once ${
+            skipFeedback.side === "left" ? "left-5 sm:left-14" : "right-5 sm:right-14"
+          }`}
+        >
+          {skipFeedback.side === "left" ? (
+            <RotateCcw className="h-4 w-4 sm:h-5 sm:w-5" />
+          ) : (
+            <RotateCw className="h-4 w-4 sm:h-5 sm:w-5" />
+          )}
+          <span className="text-[10px] sm:text-xs font-bold tracking-wide tabular-nums">
+            {skipFeedback.label}
+          </span>
+        </div>
+      )}
+
+      {/* Resumed-from-timestamp Liquid Glass pill with Start Over option */}
       {resumedLabel && (
-        <div className="pointer-events-none absolute top-3 left-3 z-20 rounded-full bg-black/70 backdrop-blur-md border border-white/15 px-3 py-1 text-[11px] font-medium text-white">
-          {resumedLabel}
+        <div className="absolute top-2 left-2 sm:top-3 sm:left-3 z-20 flex items-center gap-1.5 sm:gap-2 max-w-[calc(100%-1rem)] rounded-full bg-[#0e0e15]/80 backdrop-blur-xl border border-white/20 pl-2.5 sm:pl-3 pr-1.5 py-0.5 sm:py-1 text-[10px] sm:text-[11px] font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_12px_32px_-8px_rgba(0,0,0,0.85)]">
+          <span className="truncate">{resumedLabel}</span>
+          <button
+            type="button"
+            onClick={() => {
+              if (videoRef.current) {
+                videoRef.current.currentTime = 0;
+                latestTimeRef.current = 0;
+                setCurrentTime(0);
+              }
+              if (mediaKey) clearSavedProgress(mediaKey);
+              setResumedLabel(null);
+            }}
+            className="shrink-0 rounded-full bg-white/15 hover:bg-white/25 px-2 py-0.5 text-[10px] font-semibold text-white transition-colors"
+          >
+            Start Over
+          </button>
         </div>
       )}
 
@@ -678,22 +1092,44 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           aria-label="Play video"
           className="absolute inset-0 flex items-center justify-center bg-black/20 transition-opacity"
         >
-          <span className="flex h-16 w-16 items-center justify-center rounded-full bg-black/60 backdrop-blur-md border border-white/30 text-white shadow-2xl hover:scale-105 transition-transform">
-            <Play className="h-7 w-7 fill-white ml-0.5" />
+          <span className="flex h-12 w-12 sm:h-16 sm:w-16 items-center justify-center rounded-full bg-black/60 backdrop-blur-md border border-white/30 text-white shadow-2xl hover:scale-105 transition-transform">
+            <Play className="h-5 w-5 sm:h-7 sm:w-7 fill-white ml-0.5" />
           </span>
         </button>
       )}
 
       {/* Liquid Glass Bottom Controls Dock */}
       <div
-        className={`absolute inset-x-0 bottom-0 z-20 px-2.5 sm:px-3.5 pb-2.5 sm:pb-3.5 pt-12 bg-gradient-to-t from-black/85 via-black/35 to-transparent transition-opacity duration-200 ${
+        className={`absolute inset-x-0 bottom-0 z-20 px-1.5 sm:px-3.5 pb-1.5 sm:pb-3.5 pt-8 sm:pt-12 bg-gradient-to-t from-black/85 via-black/35 to-transparent transition-opacity duration-200 ${
           showControls ? "opacity-100" : "opacity-0 pointer-events-none"
         }`}
       >
-        <div className="rounded-2xl bg-[#0e0e15]/68 backdrop-blur-2xl border border-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_16px_40px_-10px_rgba(0,0,0,0.85)] px-3 py-2">
-        {/* Seek Bar */}
+        <div className="rounded-xl sm:rounded-2xl bg-[#0e0e15]/68 backdrop-blur-2xl border border-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_16px_40px_-10px_rgba(0,0,0,0.85)] px-2 sm:px-3 py-1.5 sm:py-2">
+        {/* Seek Bar with Liquid Glass Hover Timestamp Preview */}
         {!isLive && (
-          <div className="relative mb-1.5 flex items-center h-4 group/seek">
+          <div
+            className="relative mb-1 sm:mb-1.5 flex items-center h-5 sm:h-4 group/seek"
+            onMouseMove={(e) => {
+              if (!duration) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratio = Math.max(
+                0,
+                Math.min(1, (e.clientX - rect.left) / rect.width)
+              );
+              setHoverSeek({ pct: ratio * 100, time: ratio * duration });
+            }}
+            onMouseLeave={() => setHoverSeek(null)}
+          >
+            {hoverSeek && (
+              <div
+                className="pointer-events-none absolute -top-8 -translate-x-1/2 z-30 rounded-lg bg-[#0e0e15]/88 backdrop-blur-xl border border-white/20 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_8px_24px_-4px_rgba(0,0,0,0.9)]"
+                style={{
+                  left: `clamp(26px, ${hoverSeek.pct}%, calc(100% - 26px))`,
+                }}
+              >
+                {formatTime(hoverSeek.time)}
+              </div>
+            )}
             <div className="relative h-1 group-hover/seek:h-1.5 w-full rounded-full bg-white/20 overflow-hidden transition-all">
               <div
                 className="absolute inset-y-0 left-0 bg-white/35"
@@ -717,19 +1153,19 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           </div>
         )}
 
-        <div className="flex items-center justify-between gap-2 text-white">
+        <div className="flex items-center justify-between gap-1 sm:gap-2 text-white">
           {/* Left Controls */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-0.5 sm:gap-2 min-w-0">
             <button
               type="button"
               onClick={togglePlay}
               aria-label={isPlaying ? "Pause" : "Play"}
-              className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-white/15 transition-colors"
+              className="flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-full hover:bg-white/15 active:scale-95 transition-all"
             >
               {isPlaying ? (
-                <Pause className="h-4 w-4 fill-white" />
+                <Pause className="h-3.5 w-3.5 sm:h-4 sm:w-4 fill-white" />
               ) : (
-                <Play className="h-4 w-4 fill-white ml-0.5" />
+                <Play className="h-3.5 w-3.5 sm:h-4 sm:w-4 fill-white ml-0.5" />
               )}
             </button>
 
@@ -769,18 +1205,18 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
             )}
 
             {/* Volume */}
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={toggleMute}
                 aria-label={isMuted ? "Unmute (M)" : "Mute (M)"}
                 title="Mute / Unmute (M)"
-                className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-white/15 transition-colors"
+                className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full hover:bg-white/15 active:scale-95 transition-all"
               >
                 {isMuted || volume === 0 ? (
-                  <VolumeX className="h-4 w-4" />
+                  <VolumeX className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 ) : (
-                  <Volume2 className="h-4 w-4" />
+                  <Volume2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 )}
               </button>
               <input
@@ -796,20 +1232,24 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
             </div>
 
             {isLive ? (
-              <span className="ml-1 inline-flex items-center gap-1.5 rounded-full bg-rose-500/20 border border-rose-400/35 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-rose-200">
+              <span className="ml-0.5 sm:ml-1 inline-flex items-center gap-1 rounded-full bg-rose-500/20 border border-rose-400/35 px-1.5 sm:px-2 py-0.5 text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-rose-200 shrink-0">
                 <span className="h-1.5 w-1.5 rounded-full bg-rose-500 animate-pulse" />
                 Live
               </span>
             ) : (
-              <span className="ml-1 text-[11px] sm:text-xs font-medium text-white/85 tabular-nums">
-                {formatTime(currentTime)} / {formatTime(duration)}
+              <span className="ml-0.5 sm:ml-1 text-[10px] sm:text-xs font-medium text-white/85 tabular-nums whitespace-nowrap truncate">
+                {formatTime(currentTime)}
+                <span className="hidden min-[380px]:inline">
+                  {" "}
+                  / {formatTime(duration)}
+                </span>
               </span>
             )}
           </div>
 
-          {/* Right Controls: Subtitles + Style, Speed, Quality, PiP, Fullscreen */}
-          <div className="relative flex items-center gap-1">
-            {subtitles.length > 0 && (
+          {/* Right Controls: Subtitles + Upload + Style, Speed, Quality, Fullscreen */}
+          <div className="relative flex items-center gap-0.5 sm:gap-1 shrink-0">
+            {!isLive && (
               <div className="relative">
                 <button
                   type="button"
@@ -818,16 +1258,16 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                   }
                   aria-label="Subtitles & appearance"
                   title="Subtitles"
-                  className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+                  className={`flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full active:scale-95 transition-all ${
                     activeSubIndex >= 0
                       ? "bg-white/20 text-white"
                       : "hover:bg-white/15 text-white/80"
                   }`}
                 >
-                  <Captions className="h-4 w-4" />
+                  <Captions className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 </button>
                 {openMenu === "subs" && (
-                  <div className={`${GLASS_MENU_CLASS} w-56 p-2 space-y-2`}>
+                  <div className={`${GLASS_MENU_CLASS} w-52 sm:w-56 p-2 space-y-2`}>
                     <div className="space-y-0.5 max-h-48 overflow-y-auto pr-0.5">
                       <div className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
                         Subtitles
@@ -843,9 +1283,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                       >
                         Off
                       </button>
-                      {subtitles.map((sub, i) => (
+                      {allSubtitles.map((sub, i) => (
                         <button
-                          key={`${sub.lang}-${i}`}
+                          key={`${sub.url}-${i}`}
                           type="button"
                           onClick={() => setActiveSubIndex(i)}
                           className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs truncate transition-all ${
@@ -859,7 +1299,157 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                       ))}
                     </div>
 
-                    <div className="border-t border-white/10 pt-2 space-y-1.5 px-1">
+                    <div className="border-t border-white/10 pt-2 space-y-1.5">
+                      {allSubtitles.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={isTranslatingSi}
+                          onClick={handleTranslateToSinhala}
+                          className={`w-full flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-all ${
+                            isTranslatingSi
+                              ? "bg-white/[0.14] border-white/20 text-white cursor-wait"
+                              : "bg-white/[0.12] hover:bg-white/[0.2] border-white/[0.18] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]"
+                          }`}
+                        >
+                          {isTranslatingSi ? (
+                            <>
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              <span>සිංහල… {translateProgress}%</span>
+                            </>
+                          ) : (
+                            <>
+                              <Languages className="h-3.5 w-3.5" />
+                              <span>සිංහල (Auto Translate)</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+
+                      {translateError && (
+                        <p className="text-[10px] text-rose-300 text-center px-1">
+                          {translateError}
+                        </p>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => subFileInputRef.current?.click()}
+                        className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.16] border border-white/[0.14] px-2.5 py-1.5 text-xs font-medium text-white/90 transition-all"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        <span>Upload .srt / .vtt</span>
+                      </button>
+                    </div>
+
+                    <div className="border-t border-white/10 pt-2 space-y-2 px-1">
+                      {/* Color Swatches */}
+                      <div className="flex items-center justify-between text-[10px] text-neutral-400">
+                        <span>Color</span>
+                        <div className="flex items-center gap-1.5">
+                          {SUBTITLE_COLORS.map((c) => (
+                            <button
+                              key={c.value}
+                              type="button"
+                              title={c.label}
+                              aria-label={`Subtitle color ${c.label}`}
+                              onClick={() => updateSubPrefs({ color: c.value })}
+                              className={`h-4 w-4 rounded-full transition-transform ${
+                                subPrefs.color === c.value
+                                  ? "ring-2 ring-white ring-offset-1 ring-offset-[#0e0e15] scale-110"
+                                  : "opacity-80 hover:opacity-100 hover:scale-105"
+                              }`}
+                              style={{ backgroundColor: c.value }}
+                            />
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Vertical Position (Up / Down) */}
+                      <div className="flex items-center justify-between gap-2 text-[10px] text-neutral-400">
+                        <span className="shrink-0">Pos</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={75}
+                          step={5}
+                          value={subPrefs.positionY}
+                          onChange={(e) =>
+                            updateSubPrefs({ positionY: Number(e.target.value) })
+                          }
+                          aria-label="Subtitle vertical position"
+                          className="w-24 accent-white cursor-pointer"
+                        />
+                        <span className="w-7 text-right tabular-nums text-neutral-300">
+                          {subPrefs.positionY}%
+                        </span>
+                      </div>
+
+                      {/* Horizontal Align (Left / Center / Right) */}
+                      <div className="flex items-center justify-between text-[10px] text-neutral-400">
+                        <span>Align</span>
+                        <div className="flex gap-1">
+                          {(
+                            [
+                              { v: "left", label: "L" },
+                              { v: "center", label: "C" },
+                              { v: "right", label: "R" },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.v}
+                              type="button"
+                              onClick={() => updateSubPrefs({ align: opt.v })}
+                              className={`px-2 py-0.5 rounded-full transition-all ${
+                                subPrefs.align === opt.v
+                                  ? "bg-white text-neutral-950 font-bold"
+                                  : "bg-white/10 text-neutral-300 hover:bg-white/15"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Sync Offset (-0.5s / +0.5s / Reset) */}
+                      <div className="flex items-center justify-between text-[10px] text-neutral-400">
+                        <span>Sync</span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSubSyncOffset((s) =>
+                                Math.round((s - 0.5) * 10) / 10
+                              )
+                            }
+                            className="px-1.5 py-0.5 rounded-full bg-white/10 text-neutral-200 hover:bg-white/20"
+                          >
+                            -0.5s
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSubSyncOffset(0)}
+                            title="Reset sync offset"
+                            className="min-w-[38px] text-center px-1 py-0.5 rounded-full bg-white/[0.06] text-white tabular-nums hover:bg-white/15"
+                          >
+                            {subSyncOffset > 0
+                              ? `+${subSyncOffset.toFixed(1)}s`
+                              : `${subSyncOffset.toFixed(1)}s`}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSubSyncOffset((s) =>
+                                Math.round((s + 0.5) * 10) / 10
+                              )
+                            }
+                            className="px-1.5 py-0.5 rounded-full bg-white/10 text-neutral-200 hover:bg-white/20"
+                          >
+                            +0.5s
+                          </button>
+                        </div>
+                      </div>
+
                       <div className="flex items-center justify-between text-[10px] text-neutral-400">
                         <span>Size</span>
                         <div className="flex gap-1">
@@ -922,13 +1512,13 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                   }
                   aria-label="Playback speed"
                   title="Playback speed"
-                  className={`flex h-8 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition-all ${
+                  className={`flex h-7 sm:h-8 items-center gap-1 rounded-full px-1.5 sm:px-2.5 text-[10px] sm:text-[11px] font-semibold active:scale-95 transition-all ${
                     openMenu === "speed"
                       ? "bg-white/20 text-white border border-white/20"
                       : "text-white/85 hover:bg-white/15 border border-transparent"
                   }`}
                 >
-                  <FastForward className="h-3.5 w-3.5" />
+                  <FastForward className="hidden sm:block h-3.5 w-3.5" />
                   <span>{playbackRate}x</span>
                 </button>
                 {openMenu === "speed" && (
@@ -964,14 +1554,16 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                   }
                   aria-label="Video quality"
                   title="Video quality"
-                  className={`flex h-8 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-semibold transition-all ${
+                  className={`flex h-7 sm:h-8 items-center gap-1 sm:gap-1.5 rounded-full px-1.5 sm:px-2.5 text-[10px] sm:text-[11px] font-semibold active:scale-95 transition-all ${
                     openMenu === "quality"
                       ? "bg-white/20 text-white border border-white/20 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]"
                       : "bg-white/[0.08] hover:bg-white/[0.16] text-white/90 border border-white/[0.12]"
                   }`}
                 >
                   <Settings className="h-3.5 w-3.5" />
-                  <span>{activeQualityBadge}</span>
+                  <span className="hidden min-[360px]:inline">
+                    {activeQualityBadge}
+                  </span>
                 </button>
                 {openMenu === "quality" && (
                   <div className={`${GLASS_MENU_CLASS} w-44 p-1.5 space-y-0.5`}>
@@ -1037,12 +1629,12 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
               onClick={toggleFullscreen}
               aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
               title="Fullscreen (F)"
-              className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-white/15 text-white/85 transition-colors"
+              className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full hover:bg-white/15 active:scale-95 text-white/85 transition-all"
             >
               {isFullscreen ? (
-                <Minimize className="h-4 w-4" />
+                <Minimize className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               ) : (
-                <Maximize className="h-4 w-4" />
+                <Maximize className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               )}
             </button>
           </div>

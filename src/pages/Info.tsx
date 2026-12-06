@@ -12,6 +12,10 @@ import { CastSection } from "../components/info/CastSection";
 import { DownloadSection } from "../components/info/DownloadSection";
 import Row from "../components/Row";
 import { getStreamSources } from "../utils/streamSources";
+import {
+  fetchDirectStreams,
+  getCachedDirectStreams,
+} from "../utils/streamAggregator";
 import { isInList, subscribeToList } from "../utils/localList";
 import { selectBestShortVideo } from "../utils/clipsApi";
 
@@ -241,27 +245,78 @@ function Info() {
     );
   }, [content?.id, content?.media_type, selectedSeason, episodeToPlay]);
 
+  // Prefetch direct ad-free stream in the background while user views the Info page
+  useEffect(() => {
+    if (!content?.id) return;
+    const isTv = content.media_type === "tv";
+    const controller = new AbortController();
+    fetchDirectStreams(
+      {
+        tmdbId: content.id,
+        imdbId: content.imdb_id,
+        title: content.title || content.name || undefined,
+        type: isTv ? "tv" : "movie",
+        season: isTv ? selectedSeason : undefined,
+        episode: isTv ? episodeToPlay : undefined,
+      },
+      controller.signal
+    ).catch(() => {});
+    return () => controller.abort();
+  }, [
+    content?.id,
+    content?.imdb_id,
+    content?.title,
+    content?.name,
+    content?.media_type,
+    selectedSeason,
+    episodeToPlay,
+  ]);
+
   const handlePlayClick = useCallback(
     (sourceType?: string) => {
       if (!content || !videoSourceOptions.length) return;
 
-      const chosen =
-        videoSourceOptions.find((s) => s.key === sourceType) ||
-        videoSourceOptions[0];
-
       const isTv = content.media_type === "tv";
-      openModal(chosen.url, {
-        title: content.title || content.name || "Now Playing",
-        sources: videoSourceOptions,
-        activeSourceKey: chosen.key,
-        mediaMeta: {
-          tmdbId: content.id,
-          imdbId: content.imdb_id,
-          type: isTv ? "tv" : "movie",
-          season: isTv ? selectedSeason : undefined,
-          episode: isTv ? episodeToPlay : undefined,
-        },
-      });
+      const mediaMeta = {
+        tmdbId: content.id,
+        imdbId: content.imdb_id,
+        title: content.title || content.name || undefined,
+        type: (isTv ? "tv" : "movie") as "tv" | "movie",
+        season: isTv ? selectedSeason : undefined,
+        episode: isTv ? episodeToPlay : undefined,
+      };
+
+      const cachedDirect = !sourceType
+        ? getCachedDirectStreams(mediaMeta)
+        : null;
+
+      if (cachedDirect && cachedDirect.sources.length > 0) {
+        const directOptions = cachedDirect.sources.map((src) => ({
+          key: `direct-${src.id}`,
+          name: src.label,
+          url: src.url,
+          streamType: src.type,
+          quality: src.quality,
+        }));
+        openModal(directOptions[0].url, {
+          title: content.title || content.name || "Now Playing",
+          sources: [...directOptions, ...videoSourceOptions],
+          activeSourceKey: directOptions[0].key,
+          subtitles: cachedDirect.subtitles,
+          mediaMeta,
+        });
+      } else {
+        const chosen =
+          videoSourceOptions.find((s) => s.key === sourceType) ||
+          videoSourceOptions[0];
+
+        openModal(chosen.url, {
+          title: content.title || content.name || "Now Playing",
+          sources: videoSourceOptions,
+          activeSourceKey: chosen.key,
+          mediaMeta,
+        });
+      }
 
       addToWatchHistory({
         id: content.id,

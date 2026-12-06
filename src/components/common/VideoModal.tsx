@@ -61,6 +61,7 @@ const VideoModal: React.FC = () => {
   const [iframeLoaded, setIframeLoaded] = useState(false);
   const [isSlowStream, setIsSlowStream] = useState(false);
   const [hlsError, setHlsError] = useState<string | null>(null);
+  const [isResolvingDirect, setIsResolvingDirect] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [position, setPosition] = useState<DragPosition>(() => ({
     right: EDGE_PADDING,
@@ -121,6 +122,17 @@ const VideoModal: React.FC = () => {
   // Collapse multiple direct quality variants into one "Direct" server pill in the top bar;
   // individual qualities (2160p/1080p/480p/360p) are selected inside CustomVideoPlayer.
   const serverBarSources = useMemo(() => {
+    if (isResolvingDirect && directSources.length === 0) {
+      return [
+        {
+          key: "__direct-loading__",
+          name: "Direct…",
+          url: "",
+          streamType: "hls" as const,
+        },
+        ...sources,
+      ];
+    }
     if (directSources.length <= 1) return sources;
     const activeDirect =
       directSources.find(
@@ -138,7 +150,7 @@ const VideoModal: React.FC = () => {
       },
       ...embedFallbacks,
     ];
-  }, [sources, directSources, activeSourceKey, embedUrl]);
+  }, [sources, directSources, activeSourceKey, embedUrl, isResolvingDirect]);
 
   const handleSelectQualitySource = useCallback(
     (key: string) => {
@@ -196,12 +208,19 @@ const VideoModal: React.FC = () => {
     preconnectOrigin(embedUrl);
   }, [isOpen, embedUrl, reloadNonce]);
 
-  // Query /api/streams for direct ad-free HLS/MP4 sources when playing a movie/episode
+  // Query /api/media for direct ad-free HLS/MP4 sources first before falling back to iframe embeds
   useEffect(() => {
-    if (!isOpen || !mediaMeta) return;
+    if (!isOpen || !mediaMeta) {
+      setIsResolvingDirect(false);
+      return;
+    }
     const controller = new AbortController();
+    setIsResolvingDirect(true);
 
-    fetchDirectStreams(mediaMeta, controller.signal)
+    fetchDirectStreams(
+      { ...mediaMeta, title: mediaMeta.title || title || undefined },
+      controller.signal
+    )
       .then((res) => {
         if (controller.signal.aborted || res.sources.length === 0) return;
         const directOptions = res.sources.map((src) => ({
@@ -215,10 +234,15 @@ const VideoModal: React.FC = () => {
       })
       .catch(() => {
         // Fallback embeds remain active automatically
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setIsResolvingDirect(false);
+        }
       });
 
     return () => controller.abort();
-  }, [isOpen, mediaMeta, applyDirectStreams]);
+  }, [isOpen, mediaMeta, title, applyDirectStreams]);
 
   const handleDirectReady = useCallback(() => {
     setIframeLoaded(true);
@@ -693,13 +717,20 @@ const VideoModal: React.FC = () => {
                   </span>
                   <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-white/[0.04] border border-white/10">
                     {serverBarSources.map((src) => {
-                      const active =
-                        src.key === activeSourceKey || src.url === embedUrl;
+                      const isDirectPlaceholder = src.key === "__direct-loading__";
+                      const active = isResolvingDirect && directSources.length === 0
+                        ? isDirectPlaceholder
+                        : src.key === activeSourceKey || src.url === embedUrl;
                       return (
                         <button
                           key={src.key}
                           type="button"
-                          onClick={() => selectSource(src)}
+                          disabled={isDirectPlaceholder}
+                          onClick={() => {
+                            if (isDirectPlaceholder) return;
+                            setIsResolvingDirect(false);
+                            selectSource(src);
+                          }}
                           onMouseEnter={() => preconnectOrigin(src.url)}
                           onFocus={() => preconnectOrigin(src.url)}
                           className={`relative shrink-0 rounded-full px-3 py-1 text-[11px] sm:text-xs font-medium transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40 ${
@@ -771,6 +802,8 @@ const VideoModal: React.FC = () => {
                                 ? "Preparing trailer playback..."
                                 : isLive
                                 ? "Tuning into live broadcast..."
+                                : isResolvingDirect && !isDirectStream
+                                ? "Loading direct stream..."
                                 : "Connecting to stream server..."}
                             </p>
                             <p className="text-[11px] sm:text-xs text-neutral-400">
@@ -778,6 +811,8 @@ const VideoModal: React.FC = () => {
                                 ? "Loading HD player from YouTube"
                                 : isLive
                                 ? "Buffering HLS live stream..."
+                                : isResolvingDirect && !isDirectStream
+                                ? "Preparing ad-free custom player"
                                 : "If playback stalls, switch server above"}
                             </p>
                           </div>
@@ -862,7 +897,8 @@ const VideoModal: React.FC = () => {
                   />
                 ) : (
                   iframeMounted &&
-                  embedUrl && (
+                  embedUrl &&
+                  !isResolvingDirect && (
                     <iframe
                       key={`${embedUrl}-${reloadNonce}`}
                       src={embedUrl}

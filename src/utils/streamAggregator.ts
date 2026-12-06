@@ -22,6 +22,7 @@ export interface AggregatedStreams {
 export interface StreamLookupParams {
   tmdbId: string | number;
   imdbId?: string | null;
+  title?: string;
   type: "movie" | "tv";
   season?: number;
   episode?: number;
@@ -36,6 +37,17 @@ const inFlightStreams = new Map<string, Promise<AggregatedStreams>>();
 
 function buildCacheKey(params: StreamLookupParams): string {
   return `${params.type}:${params.tmdbId}:${params.season ?? 0}:${params.episode ?? 0}`;
+}
+
+export function getCachedDirectStreams(
+  params: StreamLookupParams
+): AggregatedStreams | null {
+  const key = buildCacheKey(params);
+  const cached = streamCache.get(key);
+  if (cached && cached.expiresAt > Date.now() && cached.value.sources.length > 0) {
+    return cached.value;
+  }
+  return null;
 }
 
 export function isDirectStreamUrl(url: string): boolean {
@@ -64,6 +76,7 @@ export async function fetchDirectStreams(
 
   const qs = new URLSearchParams();
   if (params.imdbId) qs.set("imdbId", params.imdbId);
+  if (params.title) qs.set("title", params.title);
   if (params.type === "tv" && params.season) qs.set("season", String(params.season));
   if (params.type === "tv" && params.episode) qs.set("episode", String(params.episode));
   const queryStr = qs.toString();

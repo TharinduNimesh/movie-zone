@@ -239,15 +239,16 @@ function mediaDevPlugin() {
         configureServer: function (server) {
             var _this = this;
             server.middlewares.use('/api/media', function (req, res) { return __awaiter(_this, void 0, void 0, function () {
-                var parsed, segments, type_1, mediaId_1, season_1, episode_1, sources_1, subtitles_1, r2Base, rel, hlsUrl, head, _a, apiUrls, apiKey_1, settled, _i, settled_1, r, _b, _c, s, _d, _e, sub, cacheKey, cached, embedCandidates, extractM3u8FromEmbed, _loop_1, _f, embedCandidates_1, candidate, state_1, oldest, _g;
+                var parsed, segments, type_1, mediaId_1, season_1, episode_1, title, sources_1, subtitles_1, r2Base, rel, hlsUrl, head, _a, apiUrls, apiKey_1, settled, _i, settled_1, r, _b, _c, s, _d, _e, sub, cacheKey, cached, embedCandidates, extractM3u8FromEmbed, _loop_1, _f, embedCandidates_1, candidate, state_1, _g, getFlixHQMovieStream, getAnimeEpisodeStream, consumetRes, _h, hdrs_1, seenSubs_1, _j, oldest, _k;
                 var _this = this;
-                return __generator(this, function (_h) {
-                    switch (_h.label) {
+                var _l;
+                return __generator(this, function (_m) {
+                    switch (_m.label) {
                         case 0:
                             res.setHeader('Content-Type', 'application/json; charset=utf-8');
-                            _h.label = 1;
+                            _m.label = 1;
                         case 1:
-                            _h.trys.push([1, 14, , 15]);
+                            _m.trys.push([1, 22, , 23]);
                             parsed = new URL(req.url || '', 'http://localhost');
                             segments = parsed.pathname.split('/').filter(Boolean);
                             type_1 = segments[0];
@@ -259,6 +260,7 @@ function mediaDevPlugin() {
                             }
                             season_1 = parsed.searchParams.get('season');
                             episode_1 = parsed.searchParams.get('episode');
+                            title = (parsed.searchParams.get('title') || '').trim();
                             sources_1 = [];
                             subtitles_1 = [];
                             r2Base = (process.env.MEDIA_R2_BASE_URL || '').replace(/\/+$/, '');
@@ -267,12 +269,12 @@ function mediaDevPlugin() {
                                 ? "tv/".concat(mediaId_1, "/s").concat(season_1, "e").concat(episode_1)
                                 : "movie/".concat(mediaId_1);
                             hlsUrl = "".concat(r2Base, "/").concat(rel, "/master.m3u8");
-                            _h.label = 2;
+                            _m.label = 2;
                         case 2:
-                            _h.trys.push([2, 4, , 5]);
+                            _m.trys.push([2, 4, , 5]);
                             return [4 /*yield*/, fetch(hlsUrl, { method: 'HEAD', signal: AbortSignal.timeout(4000) })];
                         case 3:
-                            head = _h.sent();
+                            head = _m.sent();
                             if (head.ok) {
                                 sources_1.push({
                                     id: 'r2-primary-hls',
@@ -284,7 +286,7 @@ function mediaDevPlugin() {
                             }
                             return [3 /*break*/, 5];
                         case 4:
-                            _a = _h.sent();
+                            _a = _m.sent();
                             return [3 /*break*/, 5];
                         case 5:
                             apiUrls = (process.env.MEDIA_API_URLS || process.env.STREAM_API_URLS || '')
@@ -320,7 +322,7 @@ function mediaDevPlugin() {
                                     });
                                 }); }))];
                         case 6:
-                            settled = _h.sent();
+                            settled = _m.sent();
                             for (_i = 0, settled_1 = settled; _i < settled_1.length; _i++) {
                                 r = settled_1[_i];
                                 if (r.status !== 'fulfilled')
@@ -348,9 +350,9 @@ function mediaDevPlugin() {
                                     });
                                 }
                             }
-                            _h.label = 7;
+                            _m.label = 7;
                         case 7:
-                            if (!(sources_1.length === 0)) return [3 /*break*/, 13];
+                            if (!(sources_1.length === 0)) return [3 /*break*/, 21];
                             cacheKey = "".concat(type_1, ":").concat(mediaId_1, ":").concat(season_1 !== null && season_1 !== void 0 ? season_1 : 0, ":").concat(episode_1 !== null && episode_1 !== void 0 ? episode_1 : 0);
                             cached = extractedCache.get(cacheKey);
                             if (cached && cached.expiresAt > Date.now()) {
@@ -370,16 +372,16 @@ function mediaDevPlugin() {
                                 ];
                             return [4 /*yield*/, import('./providers/embedExtractor.js')];
                         case 8:
-                            extractM3u8FromEmbed = (_h.sent()).extractM3u8FromEmbed;
+                            extractM3u8FromEmbed = (_m.sent()).extractM3u8FromEmbed;
                             _loop_1 = function (candidate) {
-                                var extracted_1, extractedList, seenSubs_1, _j;
-                                return __generator(this, function (_k) {
-                                    switch (_k.label) {
+                                var extracted_1, extractedList, seenSubs_2, _o;
+                                return __generator(this, function (_p) {
+                                    switch (_p.label) {
                                         case 0:
-                                            _k.trys.push([0, 2, , 3]);
+                                            _p.trys.push([0, 2, , 3]);
                                             return [4 /*yield*/, extractM3u8FromEmbed(candidate.url)];
                                         case 1:
-                                            extracted_1 = _k.sent();
+                                            extracted_1 = _p.sent();
                                             if (!(extracted_1 === null || extracted_1 === void 0 ? void 0 : extracted_1.url))
                                                 return [2 /*return*/, "continue"];
                                             extractedList = Array.isArray(extracted_1.sources) && extracted_1.sources.length > 0
@@ -397,11 +399,11 @@ function mediaDevPlugin() {
                                                     quality: quality,
                                                 });
                                             });
-                                            seenSubs_1 = new Set();
+                                            seenSubs_2 = new Set();
                                             extracted_1.subtitles.forEach(function (sub, idx) {
-                                                if (!sub.url || seenSubs_1.has(sub.url))
+                                                if (!sub.url || seenSubs_2.has(sub.url))
                                                     return;
-                                                seenSubs_1.add(sub.url);
+                                                seenSubs_2.add(sub.url);
                                                 subtitles_1.push({
                                                     lang: sub.lang || "sub-".concat(idx + 1),
                                                     label: sub.label || "Subtitle ".concat(idx + 1),
@@ -410,27 +412,78 @@ function mediaDevPlugin() {
                                             });
                                             return [2 /*return*/, "break"];
                                         case 2:
-                                            _j = _k.sent();
+                                            _o = _p.sent();
                                             return [3 /*break*/, 3];
                                         case 3: return [2 /*return*/];
                                     }
                                 });
                             };
                             _f = 0, embedCandidates_1 = embedCandidates;
-                            _h.label = 9;
+                            _m.label = 9;
                         case 9:
                             if (!(_f < embedCandidates_1.length)) return [3 /*break*/, 12];
                             candidate = embedCandidates_1[_f];
                             return [5 /*yield**/, _loop_1(candidate)];
                         case 10:
-                            state_1 = _h.sent();
+                            state_1 = _m.sent();
                             if (state_1 === "break")
                                 return [3 /*break*/, 12];
-                            _h.label = 11;
+                            _m.label = 11;
                         case 11:
                             _f++;
                             return [3 /*break*/, 9];
                         case 12:
+                            if (!(sources_1.length === 0 && title)) return [3 /*break*/, 20];
+                            _m.label = 13;
+                        case 13:
+                            _m.trys.push([13, 19, , 20]);
+                            return [4 /*yield*/, import('./providers/consumet.js')];
+                        case 14:
+                            _g = (_m.sent()), getFlixHQMovieStream = _g.getFlixHQMovieStream, getAnimeEpisodeStream = _g.getAnimeEpisodeStream;
+                            if (!(type_1 === 'tv')) return [3 /*break*/, 16];
+                            return [4 /*yield*/, getAnimeEpisodeStream(title, Number(episode_1 || 1))];
+                        case 15:
+                            _h = _m.sent();
+                            return [3 /*break*/, 18];
+                        case 16: return [4 /*yield*/, getFlixHQMovieStream(title)];
+                        case 17:
+                            _h = _m.sent();
+                            _m.label = 18;
+                        case 18:
+                            consumetRes = _h;
+                            if ((_l = consumetRes === null || consumetRes === void 0 ? void 0 : consumetRes.sources) === null || _l === void 0 ? void 0 : _l.length) {
+                                hdrs_1 = consumetRes.headers || {};
+                                consumetRes.sources.forEach(function (s, idx) {
+                                    if (!(s === null || s === void 0 ? void 0 : s.url))
+                                        return;
+                                    var format = s.isM3U8 || /\.m3u8(\?|$)/i.test(s.url) ? 'hls' : 'mp4';
+                                    var quality = s.quality || 'Auto';
+                                    sources_1.push({
+                                        id: "consumet-".concat(idx + 1),
+                                        label: "".concat(type_1 === 'tv' ? 'HiAnime' : 'FlixHQ', " ").concat(quality, " (").concat(format.toUpperCase(), ")"),
+                                        url: buildHlsProxyUrl(s.url, undefined, undefined, hdrs_1),
+                                        format: format,
+                                        quality: quality,
+                                    });
+                                });
+                                seenSubs_1 = new Set(subtitles_1.map(function (s) { return s.url; }));
+                                (consumetRes.subtitles || []).forEach(function (sub, idx) {
+                                    if (!(sub === null || sub === void 0 ? void 0 : sub.url) || seenSubs_1.has(sub.url))
+                                        return;
+                                    seenSubs_1.add(sub.url);
+                                    var langLabel = sub.lang || "Subtitle ".concat(idx + 1);
+                                    subtitles_1.push({
+                                        lang: langLabel.slice(0, 12),
+                                        label: langLabel,
+                                        url: buildHlsProxyUrl(sub.url, undefined, undefined, hdrs_1),
+                                    });
+                                });
+                            }
+                            return [3 /*break*/, 20];
+                        case 19:
+                            _j = _m.sent();
+                            return [3 /*break*/, 20];
+                        case 20:
                             if (sources_1.length > 0) {
                                 if (extractedCache.size >= 30) {
                                     oldest = extractedCache.keys().next().value;
@@ -443,15 +496,15 @@ function mediaDevPlugin() {
                                     expiresAt: Date.now() + 5 * 60 * 1000,
                                 });
                             }
-                            _h.label = 13;
-                        case 13:
+                            _m.label = 21;
+                        case 21:
                             res.end(JSON.stringify({ sources: sources_1, subtitles: subtitles_1 }));
-                            return [3 /*break*/, 15];
-                        case 14:
-                            _g = _h.sent();
+                            return [3 /*break*/, 23];
+                        case 22:
+                            _k = _m.sent();
                             res.end(JSON.stringify({ sources: [], subtitles: [] }));
-                            return [3 /*break*/, 15];
-                        case 15: return [2 /*return*/];
+                            return [3 /*break*/, 23];
+                        case 23: return [2 /*return*/];
                     }
                 });
             }); });
