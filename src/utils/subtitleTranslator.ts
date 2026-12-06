@@ -4,6 +4,33 @@ export interface ParsedCue {
   text: string;
 }
 
+export interface TranslateLanguageOption {
+  code: string;
+  label: string;
+}
+
+export const AUTO_TRANSLATE_LANGUAGES: TranslateLanguageOption[] = [
+  { code: "si", label: "සිංහල (Sinhala)" },
+  { code: "ta", label: "தமிழ் (Tamil)" },
+  { code: "hi", label: "हिन्दी (Hindi)" },
+  { code: "en", label: "English" },
+  { code: "es", label: "Español" },
+  { code: "fr", label: "Français" },
+  { code: "de", label: "Deutsch" },
+  { code: "ar", label: "العربية" },
+  { code: "ja", label: "日本語" },
+  { code: "ko", label: "한국어" },
+  { code: "zh-CN", label: "中文" },
+  { code: "ru", label: "Русский" },
+  { code: "pt", label: "Português" },
+  { code: "id", label: "Bahasa Indonesia" },
+  { code: "ms", label: "Bahasa Melayu" },
+  { code: "th", label: "ไทย" },
+  { code: "tr", label: "Türkçe" },
+  { code: "it", label: "Italiano" },
+  { code: "vi", label: "Tiếng Việt" },
+];
+
 const translatedVttCache = new Map<string, string>();
 
 /**
@@ -148,15 +175,17 @@ async function translateBatch(
 }
 
 /**
- * Fetches a VTT/SRT subtitle URL, translates all cues to Sinhala ("si") with
- * sentence-joining & dialogue-preserving cleanup, and returns a WebVTT string.
+ * Fetches a VTT/SRT subtitle URL, translates all cues to any target language
+ * with sentence-joining & dialogue-preserving cleanup, and returns a WebVTT string.
  */
-export async function translateSubtitleTrackToSinhala(
+export async function translateSubtitleTrack(
   sourceUrl: string,
+  targetLang: string,
   onProgress?: (percent: number) => void,
   signal?: AbortSignal
 ): Promise<string> {
-  const cached = translatedVttCache.get(sourceUrl);
+  const cacheKey = `${sourceUrl}::${targetLang}`;
+  const cached = translatedVttCache.get(cacheKey);
   if (cached) {
     onProgress?.(100);
     return cached;
@@ -224,7 +253,7 @@ export async function translateSubtitleTrackToSinhala(
     const slice = batches.slice(b, b + CONCURRENCY);
     await Promise.all(
       slice.map(async (batch) => {
-        const out = await translateBatch(batch.items, "si", signal);
+        const out = await translateBatch(batch.items, targetLang, signal);
         out.forEach((txt, offset) => {
           const idx = batch.startIdx + offset;
           translatedTexts[idx] = polishSinhalaCue(txt, cleaned[idx].isDialogue);
@@ -243,11 +272,19 @@ export async function translateSubtitleTrackToSinhala(
   }
 
   const finalVtt = vttLines.join("\n");
-  if (translatedVttCache.size >= 15) {
+  if (translatedVttCache.size >= 20) {
     const oldest = translatedVttCache.keys().next().value;
     if (oldest !== undefined) translatedVttCache.delete(oldest);
   }
-  translatedVttCache.set(sourceUrl, finalVtt);
+  translatedVttCache.set(cacheKey, finalVtt);
   onProgress?.(100);
   return finalVtt;
+}
+
+export async function translateSubtitleTrackToSinhala(
+  sourceUrl: string,
+  onProgress?: (percent: number) => void,
+  signal?: AbortSignal
+): Promise<string> {
+  return translateSubtitleTrack(sourceUrl, "si", onProgress, signal);
 }

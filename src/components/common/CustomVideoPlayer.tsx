@@ -18,7 +18,10 @@ import {
 } from "lucide-react";
 import type Hls from "hls.js";
 import type { SubtitleTrack } from "../../utils/streamAggregator";
-import { translateSubtitleTrackToSinhala } from "../../utils/subtitleTranslator";
+import {
+  AUTO_TRANSLATE_LANGUAGES,
+  translateSubtitleTrack,
+} from "../../utils/subtitleTranslator";
 
 interface QualityLevel {
   index: number; // -1 for Auto
@@ -240,9 +243,17 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const [uploadedSubtitles, setUploadedSubtitles] = useState<SubtitleTrack[]>(
     []
   );
-  const [isTranslatingSi, setIsTranslatingSi] = useState(false);
+  const [isTranslating, setIsTranslating] = useState(false);
   const [translateProgress, setTranslateProgress] = useState(0);
   const [translateError, setTranslateError] = useState<string | null>(null);
+  const [translateLang, setTranslateLang] = useState<string>(() => {
+    if (typeof window === "undefined") return "si";
+    try {
+      return window.localStorage.getItem("mz:sub_translate_lang") || "si";
+    } catch {
+      return "si";
+    }
+  });
   const [subSyncOffset, setSubSyncOffset] = useState<number>(0);
   const [hoverSeek, setHoverSeek] = useState<{ pct: number; time: number } | null>(
     null
@@ -283,12 +294,17 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     };
   }, []);
 
-  const handleTranslateToSinhala = async () => {
-    if (isTranslatingSi) return;
+  const handleTranslateSubtitle = async () => {
+    if (isTranslating) return;
 
-    // If Sinhala (Auto) was already generated for this video, select it immediately
+    const langObj =
+      AUTO_TRANSLATE_LANGUAGES.find((l) => l.code === translateLang) ||
+      AUTO_TRANSLATE_LANGUAGES[0];
+    const targetLabel = `${langObj.label.split(" (")[0]} (Auto)`;
+
+    // If this language was already translated for this video, select it immediately
     const existingIdx = allSubtitles.findIndex(
-      (s) => s.lang === "si" && s.label === "සිංහල (Auto)"
+      (s) => s.lang === langObj.code && s.label === targetLabel
     );
     if (existingIdx >= 0) {
       setActiveSubIndex(existingIdx);
@@ -299,8 +315,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     // Pick currently active subtitle, or English track, or first available track
     const sourceTrack =
       (activeSubIndex >= 0 ? allSubtitles[activeSubIndex] : undefined) ||
-      allSubtitles.find(
-        (s) => /\b(en|eng|english)\b/i.test(`${s.lang} ${s.label}`)
+      allSubtitles.find((s) =>
+        /\b(en|eng|english)\b/i.test(`${s.lang} ${s.label}`)
       ) ||
       allSubtitles[0];
 
@@ -310,13 +326,14 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     const controller = new AbortController();
     translateAbortRef.current = controller;
 
-    setIsTranslatingSi(true);
+    setIsTranslating(true);
     setTranslateProgress(0);
     setTranslateError(null);
 
     try {
-      const vttText = await translateSubtitleTrackToSinhala(
+      const vttText = await translateSubtitleTrack(
         sourceTrack.url,
+        langObj.code,
         (pct) => setTranslateProgress(pct),
         controller.signal
       );
@@ -330,7 +347,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       const nextIndex = subtitles.length + uploadedSubtitles.length;
       setUploadedSubtitles((prev) => [
         ...prev,
-        { lang: "si", label: "සිංහල (Auto)", url: blobUrl },
+        { lang: langObj.code, label: targetLabel, url: blobUrl },
       ]);
       setActiveSubIndex(nextIndex);
       setOpenMenu(null);
@@ -342,7 +359,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       }
     } finally {
       if (!controller.signal.aborted) {
-        setIsTranslatingSi(false);
+        setIsTranslating(false);
       }
     }
   };
@@ -1301,28 +1318,60 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
                     <div className="border-t border-white/10 pt-2 space-y-1.5">
                       {allSubtitles.length > 0 && (
-                        <button
-                          type="button"
-                          disabled={isTranslatingSi}
-                          onClick={handleTranslateToSinhala}
-                          className={`w-full flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-all ${
-                            isTranslatingSi
-                              ? "bg-white/[0.14] border-white/20 text-white cursor-wait"
-                              : "bg-white/[0.12] hover:bg-white/[0.2] border-white/[0.18] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]"
-                          }`}
-                        >
-                          {isTranslatingSi ? (
-                            <>
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              <span>සිංහල… {translateProgress}%</span>
-                            </>
-                          ) : (
-                            <>
-                              <Languages className="h-3.5 w-3.5" />
-                              <span>සිංහල (Auto Translate)</span>
-                            </>
-                          )}
-                        </button>
+                        <div className="space-y-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <select
+                              aria-label="Translate subtitle language"
+                              value={translateLang}
+                              disabled={isTranslating}
+                              onChange={(e) => {
+                                const next = e.target.value;
+                                setTranslateLang(next);
+                                try {
+                                  window.localStorage.setItem(
+                                    "mz:sub_translate_lang",
+                                    next
+                                  );
+                                } catch {
+                                  // Ignore storage errors
+                                }
+                              }}
+                              className="min-w-0 flex-1 rounded-xl bg-[#161620] border border-white/[0.14] px-2 py-1 text-[11px] text-white focus:outline-none focus:border-white/30"
+                            >
+                              {AUTO_TRANSLATE_LANGUAGES.map((l) => (
+                                <option
+                                  key={l.code}
+                                  value={l.code}
+                                  className="bg-[#12121a] text-white"
+                                >
+                                  {l.label}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={isTranslating}
+                              onClick={handleTranslateSubtitle}
+                              className={`shrink-0 flex items-center justify-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-semibold transition-all ${
+                                isTranslating
+                                  ? "bg-white/[0.14] border-white/20 text-white cursor-wait"
+                                  : "bg-white/[0.14] hover:bg-white/[0.22] border-white/[0.2] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]"
+                              }`}
+                            >
+                              {isTranslating ? (
+                                <>
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  <span>{translateProgress}%</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Languages className="h-3 w-3" />
+                                  <span>Auto</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
                       )}
 
                       {translateError && (
