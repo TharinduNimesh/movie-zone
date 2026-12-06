@@ -65,6 +65,68 @@ const ENCODED_TRACKERS = MAGNET_TRACKERS.map(
   (t) => `&tr=${encodeURIComponent(t)}`
 ).join("");
 
+interface MagnetApiItem {
+  name?: string;
+  details?: string;
+  infoHash?: string;
+  magnet?: string;
+}
+
+async function fetchTorrentioFallback(
+  imdbId: string,
+  signal?: AbortSignal
+): Promise<TorrentInfo[]> {
+  try {
+    const res = await fetch(
+      `/api/magnets?imdbId=${encodeURIComponent(imdbId)}&type=movie`,
+      { signal }
+    );
+    if (!res.ok) return [];
+    const json = (await res.json()) as { magnets?: MagnetApiItem[] };
+    const mapped: TorrentInfo[] = (json.magnets || [])
+      .filter((m) => Boolean(m.magnet || m.infoHash))
+      .map((m) => {
+        const combined = `${m.name || ""} ${m.details || ""}`;
+        const qualityMatch = combined.match(/\b(2160p|4K|1080p|720p|480p)\b/i);
+        const quality = qualityMatch
+          ? qualityMatch[1].toUpperCase() === "4K"
+            ? "2160p"
+            : qualityMatch[1].toLowerCase()
+          : "HD";
+        const sizeMatch = (m.details || "").match(/💾\s*([\d.]+\s*[GMK]B)/i);
+        const seedsMatch = (m.details || "").match(/👤\s*(\d+)/);
+        const seeds = seedsMatch ? parseInt(seedsMatch[1], 10) : 0;
+        const size = sizeMatch ? sizeMatch[1] : "Unknown";
+        const typeMatch = combined.match(/\b(BluRay|WEB-DL|WEBRip|HDRip|CAM|REMUX)\b/i);
+        const base: TorrentInfo = {
+          url: m.magnet || "",
+          quality,
+          resolution: quality,
+          type: typeMatch ? typeMatch[1] : "WEB-DL",
+          provider: "Torrentio",
+          is_main_movie: true,
+          seeds,
+          peers: 0,
+          size,
+          size_bytes: 0,
+          hash: m.infoHash || "",
+          infoHash: m.infoHash || "",
+          magnetLink: m.magnet || "",
+          download_url: "",
+          trustScore: 0,
+          date_uploaded: "",
+        };
+        return {
+          ...base,
+          trustScore: calculateTrustScore(base),
+        };
+      });
+    return sortTorrents(mapped);
+  } catch {
+    return [];
+  }
+}
+
 function buildMagnetUrl(hash: string, title: string): string {
   return `magnet:?xt=urn:btih:${hash}&dn=${encodeURIComponent(
     title || "movie"
@@ -361,13 +423,34 @@ export const MovieProcess = React.memo(
           movies = (result?.data as ListResp)?.data?.movies;
         }
 
-        if (!result) {
-          setUnreachable(true);
-          setIsLoading(false);
-          return;
-        }
+        if (!result || !movies?.length) {
+          if (content.imdb_id) {
+            setLoadingStage("Checking Torrentio magnet index...");
+            const fallbackTorrents = await fetchTorrentioFallback(
+              content.imdb_id,
+              controller.signal
+            );
+            if (controller.signal.aborted) return;
+            if (fallbackTorrents.length > 0) {
+              if (cacheKey) {
+                ytsMovieCache.set(cacheKey, {
+                  status: "ok",
+                  ytsMovie: null,
+                  torrents: fallbackTorrents,
+                });
+              }
+              setTorrents(fallbackTorrents);
+              setIsLoading(false);
+              return;
+            }
+          }
 
-        if (!movies?.length) {
+          if (!result) {
+            setUnreachable(true);
+            setIsLoading(false);
+            return;
+          }
+
           if (cacheKey) {
             ytsMovieCache.set(cacheKey, {
               status: "not_found",

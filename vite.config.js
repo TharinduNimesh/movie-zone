@@ -518,6 +518,56 @@ function mediaDevPlugin() {
         },
     };
 }
+function magnetsDevPlugin() {
+    return {
+        name: 'magnets-dev-middleware',
+        configureServer: function (server) {
+            var _this = this;
+            server.middlewares.use('/api/magnets', function (req, res) { return __awaiter(_this, void 0, void 0, function () {
+                var parsed, imdbId, type, season, episode, _a, getTorrentioMagnets, getEztvMagnets, magnets, _b;
+                return __generator(this, function (_c) {
+                    switch (_c.label) {
+                        case 0:
+                            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+                            res.setHeader('Access-Control-Allow-Origin', '*');
+                            _c.label = 1;
+                        case 1:
+                            _c.trys.push([1, 6, , 7]);
+                            parsed = new URL(req.url || '', 'http://localhost');
+                            imdbId = (parsed.searchParams.get('imdbId') || '').trim();
+                            type = parsed.searchParams.get('type') === 'tv' ? 'tv' : 'movie';
+                            season = parseInt(parsed.searchParams.get('season') || '1', 10) || 1;
+                            episode = parseInt(parsed.searchParams.get('episode') || '1', 10) || 1;
+                            if (!/^tt\d{5,10}$/i.test(imdbId)) {
+                                res.statusCode = 400;
+                                res.end(JSON.stringify({ magnets: [], error: 'Valid imdbId (tt...) is required' }));
+                                return [2 /*return*/];
+                            }
+                            return [4 /*yield*/, import('./providers/magnets.js')];
+                        case 2:
+                            _a = (_c.sent()), getTorrentioMagnets = _a.getTorrentioMagnets, getEztvMagnets = _a.getEztvMagnets;
+                            return [4 /*yield*/, getTorrentioMagnets({ imdbId: imdbId, type: type, season: season, episode: episode }).catch(function () { return []; })];
+                        case 3:
+                            magnets = _c.sent();
+                            if (!(magnets.length === 0 && type === 'tv')) return [3 /*break*/, 5];
+                            return [4 /*yield*/, getEztvMagnets(imdbId, season, episode).catch(function () { return []; })];
+                        case 4:
+                            magnets = _c.sent();
+                            _c.label = 5;
+                        case 5:
+                            res.end(JSON.stringify({ magnets: magnets }));
+                            return [3 /*break*/, 7];
+                        case 6:
+                            _b = _c.sent();
+                            res.end(JSON.stringify({ magnets: [] }));
+                            return [3 /*break*/, 7];
+                        case 7: return [2 /*return*/];
+                    }
+                });
+            }); });
+        },
+    };
+}
 function streamsDevPlugin() {
     return {
         name: 'streams-dev-middleware',
@@ -742,7 +792,7 @@ var ytsProxyEntries = Object.fromEntries(Object.entries(ytsMirrors)
     ];
 }));
 export default defineConfig({
-    plugins: [react(), imdbVideoDevPlugin(), hlsProxyDevPlugin(), mediaDevPlugin(), streamsDevPlugin()],
+    plugins: [react(), imdbVideoDevPlugin(), hlsProxyDevPlugin(), mediaDevPlugin(), magnetsDevPlugin(), streamsDevPlugin()],
     resolve: {
         alias: {
             '@': path.resolve(__dirname, './src'),

@@ -482,6 +482,58 @@ function mediaDevPlugin(): Plugin {
   };
 }
 
+function magnetsDevPlugin(): Plugin {
+  return {
+    name: 'magnets-dev-middleware',
+    configureServer(server) {
+      server.middlewares.use('/api/magnets', async (req, res) => {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        try {
+          const parsed = new URL(req.url || '', 'http://localhost');
+          const imdbId = (parsed.searchParams.get('imdbId') || '').trim();
+          const type = parsed.searchParams.get('type') === 'tv' ? 'tv' : 'movie';
+          const season = parseInt(parsed.searchParams.get('season') || '1', 10) || 1;
+          const episode = parseInt(parsed.searchParams.get('episode') || '1', 10) || 1;
+
+          if (!/^tt\d{5,10}$/i.test(imdbId)) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ magnets: [], error: 'Valid imdbId (tt...) is required' }));
+            return;
+          }
+
+          const { getTorrentioMagnets, getEztvMagnets } = (await import(
+            './providers/magnets.js'
+          )) as {
+            getTorrentioMagnets: (args: {
+              imdbId: string;
+              type: 'movie' | 'tv';
+              season?: number;
+              episode?: number;
+            }) => Promise<Array<Record<string, unknown>>>;
+            getEztvMagnets: (
+              imdbId: string,
+              season: number,
+              episode: number
+            ) => Promise<Array<Record<string, unknown>>>;
+          };
+
+          let magnets = await getTorrentioMagnets({ imdbId, type, season, episode }).catch(
+            () => []
+          );
+          if (magnets.length === 0 && type === 'tv') {
+            magnets = await getEztvMagnets(imdbId, season, episode).catch(() => []);
+          }
+
+          res.end(JSON.stringify({ magnets }));
+        } catch {
+          res.end(JSON.stringify({ magnets: [] }));
+        }
+      });
+    },
+  };
+}
+
 function streamsDevPlugin(): Plugin {
   return {
     name: 'streams-dev-middleware',
@@ -715,7 +767,7 @@ const ytsProxyEntries = Object.fromEntries(
 )
 
 export default defineConfig({
-  plugins: [react(), imdbVideoDevPlugin(), hlsProxyDevPlugin(), mediaDevPlugin(), streamsDevPlugin()],
+  plugins: [react(), imdbVideoDevPlugin(), hlsProxyDevPlugin(), mediaDevPlugin(), magnetsDevPlugin(), streamsDevPlugin()],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
