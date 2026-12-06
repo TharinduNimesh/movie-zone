@@ -20,6 +20,7 @@ export interface VideoSourceOption {
   key: string;
   name: string;
   url: string;
+  provider?: string;
   streamType?: "hls" | "mp4" | "iframe";
   quality?: string;
 }

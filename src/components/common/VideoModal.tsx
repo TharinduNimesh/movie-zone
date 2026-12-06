@@ -119,8 +119,27 @@ const VideoModal: React.FC = () => {
     [sources]
   );
 
-  // Collapse multiple direct quality variants into one "Direct" server pill in the top bar;
-  // individual qualities (2160p/1080p/480p/360p) are selected inside CustomVideoPlayer.
+  // Group direct sources by provider (e.g. Direct 1 = Auto HLS, Direct 2 = Selectable HD qualities)
+  // so users can switch between Auto HLS and manual quality selection, while keeping quality options inside CustomVideoPlayer.
+  const directGroups = useMemo(() => {
+    const map = new Map<string, typeof directSources>();
+    for (const src of directSources) {
+      const groupKey = src.provider || "direct";
+      const list = map.get(groupKey);
+      if (list) list.push(src);
+      else map.set(groupKey, [src]);
+    }
+    return [...map.entries()];
+  }, [directSources]);
+
+  const activeDirectGroupSources = useMemo(() => {
+    if (directGroups.length === 0) return [];
+    const found = directGroups.find(([, list]) =>
+      list.some((s) => s.key === activeSourceKey || s.url === embedUrl)
+    );
+    return found ? found[1] : directGroups[0][1];
+  }, [directGroups, activeSourceKey, embedUrl]);
+
   const serverBarSources = useMemo(() => {
     if (isResolvingDirect && directSources.length === 0) {
       return [
@@ -133,27 +152,42 @@ const VideoModal: React.FC = () => {
         ...sources,
       ];
     }
-    if (directSources.length === 0) return sources;
-    const activeDirect =
-      directSources.find(
-        (s) => s.key === activeSourceKey || s.url === embedUrl
-      ) || directSources[0];
+    if (directGroups.length === 0) return sources;
+
     const embedFallbacks = sources.filter(
       (s) => !directSources.some((d) => d.key === s.key)
     );
-    const hasSpecificQuality =
-      Boolean(activeDirect.quality) &&
-      !/^auto$/i.test(activeDirect.quality || "");
-    return [
-      {
-        ...activeDirect,
-        name: hasSpecificQuality
-          ? `Direct · ${activeDirect.quality}`
-          : "Direct",
-      },
-      ...embedFallbacks,
-    ];
-  }, [sources, directSources, activeSourceKey, embedUrl, isResolvingDirect]);
+
+    const directTabs = directGroups.map(([, list], idx) => {
+      const activeInGroup =
+        list.find((s) => s.key === activeSourceKey || s.url === embedUrl) ||
+        list[0];
+      const hasMultiQualities = list.length > 1;
+      const hasSpecificQuality =
+        Boolean(activeInGroup.quality) &&
+        !/^auto$/i.test(activeInGroup.quality || "");
+
+      let label: string;
+      if (directGroups.length === 1) {
+        label = hasSpecificQuality
+          ? `Direct · ${activeInGroup.quality}`
+          : "Direct";
+      } else if (hasMultiQualities) {
+        label = hasSpecificQuality
+          ? `Direct ${idx + 1} · ${activeInGroup.quality}`
+          : `Direct ${idx + 1} (HD)`;
+      } else {
+        label = `Direct ${idx + 1} (Auto)`;
+      }
+
+      return {
+        ...activeInGroup,
+        name: label,
+      };
+    });
+
+    return [...directTabs, ...embedFallbacks];
+  }, [sources, directSources, directGroups, activeSourceKey, embedUrl, isResolvingDirect]);
 
   const handleSelectQualitySource = useCallback(
     (key: string) => {
@@ -230,6 +264,7 @@ const VideoModal: React.FC = () => {
           key: `direct-${src.id}`,
           name: `${src.label}`,
           url: src.url,
+          provider: src.provider,
           streamType: src.type,
           quality: src.quality,
         }));
@@ -876,7 +911,7 @@ const VideoModal: React.FC = () => {
                     src={embedUrl}
                     streamType={directStreamType}
                     subtitles={subtitles}
-                    qualitySources={directSources.map((s) => ({
+                    qualitySources={activeDirectGroupSources.map((s) => ({
                       key: s.key,
                       label: s.name,
                       quality: s.quality,

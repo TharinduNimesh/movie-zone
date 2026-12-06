@@ -296,15 +296,17 @@ function Info() {
         episode: isTv ? episodeToPlay : undefined,
       };
 
-      const cachedDirect = !sourceType
-        ? getCachedDirectStreams(mediaMeta)
-        : null;
+      const cachedDirect =
+        !sourceType || sourceType === "direct"
+          ? getCachedDirectStreams(mediaMeta)
+          : null;
 
       if (cachedDirect && cachedDirect.sources.length > 0) {
         const directOptions = cachedDirect.sources.map((src) => ({
           key: `direct-${src.id}`,
           name: src.label,
           url: src.url,
+          provider: src.provider,
           streamType: src.type,
           quality: src.quality,
         }));

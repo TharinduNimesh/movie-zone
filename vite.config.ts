@@ -206,6 +206,7 @@ function mediaDevPlugin(): Plugin {
           const year = (parsed.searchParams.get('year') || '').trim();
           const sources: Array<{
             id: string;
+            provider?: string;
             label: string;
             url: string;
             format: 'hls' | 'mp4';
@@ -300,140 +301,133 @@ function mediaDevPlugin(): Plugin {
               return;
             }
 
-            // 1. Fast pure-fetch P-Stream providers (@mzazimhenga/providers)
-            if (title) {
+            // Run both Direct 1 (fast pure-fetch HLS Auto) and Direct 2 (Playwright selectable qualities) in parallel
+            const pstreamTask = title
+              ? (async () => {
+                  try {
+                    const { extractPStream } = (await import('./providers/pstream.js')) as {
+                      extractPStream: (args: {
+                        tmdbId: string;
+                        title: string;
+                        releaseYear?: string | number;
+                        type: 'movie' | 'tv';
+                        season?: number;
+                        episode?: number;
+                      }) => Promise<{
+                        sourceId: string;
+                        sources: Array<{
+                          url: string;
+                          type: 'hls' | 'mp4';
+                          quality: string;
+                          provider: string;
+                          headers?: Record<string, string>;
+                        }>;
+                        subtitles: Array<{ url: string; lang: string; label: string }>;
+                      } | null>;
+                    };
+
+                    return await extractPStream({
+                      tmdbId: mediaId,
+                      title,
+                      releaseYear: year || undefined,
+                      type,
+                      season: season ? Number(season) : 1,
+                      episode: episode ? Number(episode) : 1,
+                    });
+                  } catch {
+                    return null;
+                  }
+                })()
+              : Promise.resolve(null);
+
+            const embedTask = (async () => {
+              const embedUrl =
+                type === 'tv' && season && episode
+                  ? `https://vidlink.pro/tv/${mediaId}/${season}/${episode}`
+                  : `https://vidlink.pro/movie/${mediaId}`;
               try {
-                const { extractPStream } = (await import('./providers/pstream.js')) as {
-                  extractPStream: (args: {
-                    tmdbId: string;
-                    title: string;
-                    releaseYear?: string | number;
-                    type: 'movie' | 'tv';
-                    season?: number;
-                    episode?: number;
-                  }) => Promise<{
-                    sourceId: string;
-                    sources: Array<{
+                const { extractM3u8FromEmbed } = (await import(
+                  './providers/embedExtractor.js'
+                )) as {
+                  extractM3u8FromEmbed: (embedUrl: string) => Promise<{
+                    url: string;
+                    type?: 'hls' | 'mp4';
+                    quality?: string;
+                    referer: string;
+                    origin: string;
+                    headers?: Record<string, string>;
+                    sources?: Array<{
                       url: string;
-                      type: 'hls' | 'mp4';
-                      quality: string;
-                      provider: string;
+                      type?: 'hls' | 'mp4';
+                      quality?: string;
+                      referer?: string;
+                      origin?: string;
                       headers?: Record<string, string>;
                     }>;
-                    subtitles: Array<{ url: string; lang: string; label: string }>;
+                    subtitles: Array<{ url: string; label?: string; lang?: string }>;
                   } | null>;
                 };
-
-                const pstreamRes = await extractPStream({
-                  tmdbId: mediaId,
-                  title,
-                  releaseYear: year || undefined,
-                  type,
-                  season: season ? Number(season) : 1,
-                  episode: episode ? Number(episode) : 1,
-                });
-
-                if (pstreamRes?.sources?.length) {
-                  pstreamRes.sources.forEach((item, idx) => {
-                    sources.push({
-                      id: `pstream-${pstreamRes.sourceId}-${idx + 1}`,
-                      label: `${item.provider} ${item.quality} (${item.type.toUpperCase()})`,
-                      url: buildHlsProxyUrl(item.url, undefined, undefined, item.headers),
-                      format: item.type,
-                      quality: item.quality,
-                    });
-                  });
-
-                  const seenSubs = new Set<string>();
-                  pstreamRes.subtitles.forEach((sub) => {
-                    if (!sub.url || seenSubs.has(sub.url)) return;
-                    seenSubs.add(sub.url);
-                    subtitles.push({
-                      lang: sub.lang,
-                      label: sub.label,
-                      url: buildHlsProxyUrl(sub.url),
-                    });
-                  });
-                }
+                return await extractM3u8FromEmbed(embedUrl);
               } catch {
-                // Fall through to Playwright extractor
+                return null;
               }
+            })();
+
+            const [pstreamRes, embedRes] = await Promise.all([pstreamTask, embedTask]);
+            const seenSubs = new Set<string>();
+
+            if (pstreamRes?.sources?.length) {
+              pstreamRes.sources.forEach((item, idx) => {
+                sources.push({
+                  id: `pstream-${pstreamRes.sourceId}-${idx + 1}`,
+                  provider: 'direct-1',
+                  label: `Direct 1 (${item.quality})`,
+                  url: buildHlsProxyUrl(item.url, undefined, undefined, item.headers),
+                  format: item.type,
+                  quality: item.quality,
+                });
+              });
+              pstreamRes.subtitles.forEach((sub) => {
+                if (!sub.url || seenSubs.has(sub.label)) return;
+                seenSubs.add(sub.label);
+                subtitles.push({
+                  lang: sub.lang,
+                  label: sub.label,
+                  url: buildHlsProxyUrl(sub.url),
+                });
+              });
             }
 
-            // 2. Playwright embed extractor fallback (VidLink / VidSrc)
-            const embedCandidates =
-              sources.length > 0
-                ? []
-                : type === 'tv' && season && episode
-                ? [
-                    { key: 'vidlink', label: 'VidLink (HLS)', url: `https://vidlink.pro/tv/${mediaId}/${season}/${episode}` },
-                    { key: 'vidsrc-xyz', label: 'VidSrc (HLS)', url: `https://vidsrc.xyz/embed/tv/${mediaId}/${season}/${episode}` },
-                    { key: 'vidsrc-to', label: 'VidSrc.to (HLS)', url: `https://vidsrc.to/embed/tv/${mediaId}/${season}/${episode}` },
-                  ]
-                : [
-                    { key: 'vidlink', label: 'VidLink (HLS)', url: `https://vidlink.pro/movie/${mediaId}` },
-                    { key: 'vidsrc-xyz', label: 'VidSrc (HLS)', url: `https://vidsrc.xyz/embed/movie/${mediaId}` },
-                    { key: 'vidsrc-to', label: 'VidSrc.to (HLS)', url: `https://vidsrc.to/embed/movie/${mediaId}` },
-                  ];
+            if (embedRes?.url) {
+              const extractedList =
+                Array.isArray(embedRes.sources) && embedRes.sources.length > 0
+                  ? embedRes.sources
+                  : [embedRes];
 
-            const { extractM3u8FromEmbed } = (await import('./providers/embedExtractor.js')) as {
-              extractM3u8FromEmbed: (embedUrl: string) => Promise<{
-                url: string;
-                type?: 'hls' | 'mp4';
-                quality?: string;
-                referer: string;
-                origin: string;
-                headers?: Record<string, string>;
-                sources?: Array<{
-                  url: string;
-                  type?: 'hls' | 'mp4';
-                  quality?: string;
-                  referer?: string;
-                  origin?: string;
-                  headers?: Record<string, string>;
-                }>;
-                subtitles: Array<{ url: string; label?: string; lang?: string }>;
-              } | null>;
-            };
-
-            for (const candidate of embedCandidates) {
-              try {
-                const extracted = await extractM3u8FromEmbed(candidate.url);
-                if (!extracted?.url) continue;
-
-                const extractedList =
-                  Array.isArray(extracted.sources) && extracted.sources.length > 0
-                    ? extracted.sources
-                    : [extracted];
-
-                extractedList.forEach((item, idx) => {
-                  const format: 'hls' | 'mp4' =
-                    item.type === 'mp4' || /\.mp4(\?|$)/i.test(item.url) ? 'mp4' : 'hls';
-                  const quality = item.quality || 'Auto';
-                  const baseName = candidate.label.replace(/\s*\(HLS\)$/i, '');
-                  sources.push({
-                    id: `embed-${candidate.key}-${idx + 1}`,
-                    label: `${baseName} ${quality} (${format.toUpperCase()})`,
-                    url: buildHlsProxyUrl(item.url, item.referer, item.origin, item.headers),
-                    format,
-                    quality,
-                  });
+              extractedList.forEach((item, idx) => {
+                const format: 'hls' | 'mp4' =
+                  item.type === 'mp4' || /\.mp4(\?|$)/i.test(item.url) ? 'mp4' : 'hls';
+                const quality = item.quality || 'Auto';
+                sources.push({
+                  id: `embed-vidlink-${idx + 1}`,
+                  provider: 'direct-2',
+                  label: `Direct 2 (${quality})`,
+                  url: buildHlsProxyUrl(item.url, item.referer, item.origin, item.headers),
+                  format,
+                  quality,
                 });
+              });
 
-                const seenSubs = new Set<string>();
-                extracted.subtitles.forEach((sub, idx) => {
-                  if (!sub.url || seenSubs.has(sub.url)) return;
-                  seenSubs.add(sub.url);
-                  subtitles.push({
-                    lang: sub.lang || `sub-${idx + 1}`,
-                    label: sub.label || `Subtitle ${idx + 1}`,
-                    url: buildHlsProxyUrl(sub.url, extracted.referer, extracted.origin),
-                  });
+              embedRes.subtitles.forEach((sub, idx) => {
+                const lbl = sub.label || `Subtitle ${idx + 1}`;
+                if (!sub.url || seenSubs.has(lbl)) return;
+                seenSubs.add(lbl);
+                subtitles.push({
+                  lang: sub.lang || `sub-${idx + 1}`,
+                  label: lbl,
+                  url: buildHlsProxyUrl(sub.url, embedRes.referer, embedRes.origin),
                 });
-                break;
-              } catch {
-                // Try next embed candidate
-              }
+              });
             }
 
             if (sources.length === 0 && title) {

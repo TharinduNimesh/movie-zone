@@ -288,6 +288,19 @@ const EpisodeItem: React.FC<EpisodeItemProps> = ({
                   <div className="text-[10px] text-white/45 px-2.5 py-1.5 font-semibold uppercase tracking-wider">
                     Select Server
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handlePlayClick();
+                      setShowSourceDropdown(false);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 text-left px-2.5 py-2 rounded-[12px] text-xs sm:text-sm text-white font-medium hover:bg-white/10 transition-colors"
+                  >
+                    <span>Direct</span>
+                    <span className="rounded-full bg-emerald-400/15 border border-emerald-400/30 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-200">
+                      Ad-free
+                    </span>
+                  </button>
                   {STREAM_SERVERS.map((src) => (
                     <button
                       type="button"
