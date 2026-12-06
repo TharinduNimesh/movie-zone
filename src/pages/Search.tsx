@@ -10,12 +10,27 @@ import { LiquidSegmentedControl } from "../components/common/LiquidGlassControls
 import { Movie } from "../types/movie";
 import { addRecentSearch } from "../utils/recentSearches";
 
-type SearchType = "multi" | "movie" | "tv" | "person";
+type SearchType = "multi" | "movie" | "tv" | "anime" | "person";
 
 type SearchResult = Movie & {
   profile_path?: string | null;
   known_for?: Movie[];
+  original_language?: string;
+  origin_country?: string[];
 };
+
+const ANIME_GENRE_ID = 16;
+
+function isAnimeItem(item: SearchResult): boolean {
+  const hasAnimation = Array.isArray(item.genre_ids)
+    ? item.genre_ids.includes(ANIME_GENRE_ID)
+    : false;
+  if (!hasAnimation) return false;
+  const isJapanese =
+    item.original_language === "ja" ||
+    (Array.isArray(item.origin_country) && item.origin_country.includes("JP"));
+  return isJapanese;
+}
 
 interface ResultData {
   results: SearchResult[];
@@ -28,6 +43,7 @@ const TYPE_OPTIONS: { value: SearchType; label: string }[] = [
   { value: "multi", label: "All" },
   { value: "movie", label: "Movies" },
   { value: "tv", label: "TV Shows" },
+  { value: "anime", label: "Anime" },
   { value: "person", label: "People" },
 ];
 
@@ -47,6 +63,65 @@ async function fetchResults(
   page: number,
   signal?: AbortSignal
 ): Promise<ResultData> {
+  if (!companyId && type === "anime") {
+    const [tvRes, movieRes] = await Promise.all([
+      axios.get("/search/tv", {
+        params: {
+          query,
+          page,
+          include_adult: false,
+          ...(year && { first_air_date_year: year }),
+        },
+        signal,
+      }),
+      axios.get("/search/movie", {
+        params: {
+          query,
+          page,
+          include_adult: false,
+          ...(year && { primary_release_year: year }),
+        },
+        signal,
+      }),
+    ]);
+
+    const tvItems: SearchResult[] = (tvRes.data.results || [])
+      .filter(
+        (item: SearchResult) =>
+          (item.poster_path || item.backdrop_path) && isAnimeItem(item)
+      )
+      .map((item: SearchResult) => ({
+        ...item,
+        title: item.title || item.name || "Untitled",
+        media_type: "tv",
+      }));
+
+    const movieItems: SearchResult[] = (movieRes.data.results || [])
+      .filter(
+        (item: SearchResult) =>
+          (item.poster_path || item.backdrop_path) && isAnimeItem(item)
+      )
+      .map((item: SearchResult) => ({
+        ...item,
+        title: item.title || item.name || "Untitled",
+        media_type: "movie",
+      }));
+
+    const combined = [...tvItems, ...movieItems].sort(
+      (a, b) => (b.popularity || 0) - (a.popularity || 0)
+    );
+
+    return {
+      page,
+      totalPages: Math.max(
+        tvRes.data.total_pages || 0,
+        movieRes.data.total_pages || 0
+      ),
+      totalResults: combined.length,
+      results: combined,
+    };
+  }
+
   const { data } = companyId
     ? await axios.get("/discover/movie", {
         params: { with_companies: companyId, sort_by: "popularity.desc", page },
@@ -87,7 +162,7 @@ function Search() {
   const type =
     TYPE_OPTIONS.find(({ value }) => value === searchParams.get("type"))?.value ??
     "multi";
-  const isTitleSearch = type === "movie" || type === "tv";
+  const isTitleSearch = type === "movie" || type === "tv" || type === "anime";
   const year = isTitleSearch ? searchParams.get("year") || "" : "";
   const minRating = isTitleSearch ? Number(searchParams.get("rating")) || 0 : 0;
 
@@ -194,8 +269,8 @@ function Search() {
                 name="q"
                 type="search"
                 defaultValue={query}
-                placeholder="Movies, shows, people…"
-                aria-label="Search movies, shows and people"
+                placeholder="Movies, shows, anime, people…"
+                aria-label="Search movies, shows, anime and people"
                 className="w-full min-w-0 bg-transparent px-1 py-3 text-base text-white placeholder-white/40 focus:outline-none"
               />
               <button type="submit" className="btn-primary h-9 px-4 text-sm">
