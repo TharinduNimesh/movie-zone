@@ -1,8 +1,188 @@
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import path from 'path'
+import { Readable } from 'node:stream'
+
+function buildHlsProxyUrl(
+  targetUrl: string,
+  referer?: string,
+  origin?: string,
+  extraHeaders?: Record<string, string>
+): string {
+  const qs = new URLSearchParams({ url: targetUrl });
+  const merged: Record<string, string> = { ...(extraHeaders || {}) };
+  if (referer && !merged.Referer && !merged.referer) merged.Referer = referer;
+  if (origin && !merged.Origin && !merged.origin) merged.Origin = origin;
+  if (Object.keys(merged).length > 0) {
+    qs.set('h', Buffer.from(JSON.stringify(merged), 'utf8').toString('base64url'));
+  }
+  return `/api/hls-proxy?${qs.toString()}`;
+}
+
+function rewriteM3u8Playlist(
+  body: string,
+  baseUrl: string,
+  extraHeaders?: Record<string, string>
+): string {
+  const resolveAndProxy = (raw: string) => {
+    try {
+      const resolved = new URL(raw.trim(), baseUrl).toString();
+      return buildHlsProxyUrl(resolved, undefined, undefined, extraHeaders);
+    } catch {
+      return raw;
+    }
+  };
+
+  return body
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+      if (trimmed.startsWith('#')) {
+        return line.replace(/URI="([^"]+)"/g, (_, uri: string) => `URI="${resolveAndProxy(uri)}"`);
+      }
+      return resolveAndProxy(trimmed);
+    })
+    .join('\n');
+}
+
+function hlsProxyDevPlugin(): Plugin {
+  return {
+    name: 'hls-proxy-dev-middleware',
+    configureServer(server) {
+      server.middlewares.use('/api/hls-proxy', async (req, res) => {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        try {
+          const parsed = new URL(req.url || '', 'http://localhost');
+          const targetUrl = parsed.searchParams.get('url') || '';
+          const referer = parsed.searchParams.get('referer') || '';
+          const origin = parsed.searchParams.get('origin') || '';
+          const rawH = parsed.searchParams.get('h') || '';
+
+          if (!/^https?:\/\//i.test(targetUrl)) {
+            res.statusCode = 400;
+            res.end('Invalid url');
+            return;
+          }
+
+          let extraHeaders: Record<string, string> = {};
+          if (rawH) {
+            try {
+              const parsedH = JSON.parse(Buffer.from(rawH, 'base64url').toString('utf8'));
+              if (parsedH && typeof parsedH === 'object') {
+                extraHeaders = parsedH as Record<string, string>;
+              }
+            } catch {
+              // Ignore malformed header payload
+            }
+          }
+          if (referer && !extraHeaders.Referer && !extraHeaders.referer) {
+            extraHeaders.Referer = referer;
+          }
+          if (origin && !extraHeaders.Origin && !extraHeaders.origin) {
+            extraHeaders.Origin = origin;
+          }
+
+          const headers: Record<string, string> = { ...extraHeaders };
+          if (req.headers.range) headers['Range'] = String(req.headers.range);
+
+          const controller = new AbortController();
+          const connectTimer = setTimeout(() => controller.abort(), 20000);
+          req.on('close', () => {
+            clearTimeout(connectTimer);
+            controller.abort();
+          });
+
+          let upstream = await fetch(targetUrl, {
+            headers,
+            signal: controller.signal,
+          });
+          if (upstream.status === 403 && !headers['User-Agent'] && !headers['user-agent']) {
+            if (upstream.body) await upstream.body.cancel().catch(() => {});
+            upstream = await fetch(targetUrl, {
+              headers: {
+                'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+                Accept: '*/*',
+                ...headers,
+              },
+              signal: controller.signal,
+            });
+          }
+          clearTimeout(connectTimer);
+
+          if (!upstream.ok && upstream.status !== 206) {
+            res.statusCode = upstream.status;
+            res.end(`Upstream error ${upstream.status}`);
+            return;
+          }
+
+          const contentType = upstream.headers.get('content-type') || '';
+          const isPlaylist =
+            /mpegurl/i.test(contentType) || /\.m3u8(\?|$)/i.test(targetUrl);
+
+          if (isPlaylist) {
+            const text = await upstream.text();
+            const rewritten = text.trimStart().startsWith('#EXTM3U')
+              ? rewriteM3u8Playlist(text, upstream.url || targetUrl, extraHeaders)
+              : text;
+            res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+            res.end(rewritten);
+            return;
+          }
+
+          const isSrt = /\.srt(\?|$)/i.test(targetUrl) || /subrip/i.test(contentType);
+          if (isSrt) {
+            const srtText = await upstream.text();
+            const vttText =
+              'WEBVTT\n\n' +
+              srtText
+                .replace(/^\uFEFF/, '')
+                .replace(/\r\n/g, '\n')
+                .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
+            res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+            res.end(vttText);
+            return;
+          }
+
+          res.statusCode = upstream.status;
+          for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+            const v = upstream.headers.get(h);
+            if (v) res.setHeader(h, v);
+          }
+          if (upstream.body) {
+            const stream = Readable.fromWeb(
+              upstream.body as unknown as import('stream/web').ReadableStream
+            );
+            stream.on('error', () => {
+              if (!res.headersSent) res.statusCode = 502;
+              if (!res.destroyed) res.destroy();
+            });
+            res.on('error', () => stream.destroy());
+            res.on('close', () => stream.destroy());
+            stream.pipe(res);
+          } else {
+            res.end();
+          }
+        } catch {
+          res.statusCode = 502;
+          res.end('Proxy error');
+        }
+      });
+    },
+  };
+}
 
 function mediaDevPlugin(): Plugin {
+  const extractedCache = new Map<
+    string,
+    {
+      sources: Array<{ id: string; label: string; url: string; format: 'hls' | 'mp4'; quality: string }>;
+      subtitles: Array<{ lang: string; label: string; url: string }>;
+      expiresAt: number;
+    }
+  >();
+
   return {
     name: 'media-dev-middleware',
     configureServer(server) {
@@ -106,6 +286,101 @@ function mediaDevPlugin(): Plugin {
                   url: sub.url,
                 });
               }
+            }
+          }
+
+          // Fallback: extract direct .m3u8 + subtitles from embed servers via Playwright
+          if (sources.length === 0) {
+            const cacheKey = `${type}:${mediaId}:${season ?? 0}:${episode ?? 0}`;
+            const cached = extractedCache.get(cacheKey);
+            if (cached && cached.expiresAt > Date.now()) {
+              res.end(JSON.stringify({ sources: cached.sources, subtitles: cached.subtitles }));
+              return;
+            }
+
+            const embedCandidates =
+              type === 'tv' && season && episode
+                ? [
+                    { key: 'vidlink', label: 'VidLink (HLS)', url: `https://vidlink.pro/tv/${mediaId}/${season}/${episode}` },
+                    { key: 'vidsrc-xyz', label: 'VidSrc (HLS)', url: `https://vidsrc.xyz/embed/tv/${mediaId}/${season}/${episode}` },
+                    { key: 'vidsrc-to', label: 'VidSrc.to (HLS)', url: `https://vidsrc.to/embed/tv/${mediaId}/${season}/${episode}` },
+                  ]
+                : [
+                    { key: 'vidlink', label: 'VidLink (HLS)', url: `https://vidlink.pro/movie/${mediaId}` },
+                    { key: 'vidsrc-xyz', label: 'VidSrc (HLS)', url: `https://vidsrc.xyz/embed/movie/${mediaId}` },
+                    { key: 'vidsrc-to', label: 'VidSrc.to (HLS)', url: `https://vidsrc.to/embed/movie/${mediaId}` },
+                  ];
+
+            const { extractM3u8FromEmbed } = (await import('./providers/embedExtractor.js')) as {
+              extractM3u8FromEmbed: (embedUrl: string) => Promise<{
+                url: string;
+                type?: 'hls' | 'mp4';
+                quality?: string;
+                referer: string;
+                origin: string;
+                headers?: Record<string, string>;
+                sources?: Array<{
+                  url: string;
+                  type?: 'hls' | 'mp4';
+                  quality?: string;
+                  referer?: string;
+                  origin?: string;
+                  headers?: Record<string, string>;
+                }>;
+                subtitles: Array<{ url: string; label?: string; lang?: string }>;
+              } | null>;
+            };
+
+            for (const candidate of embedCandidates) {
+              try {
+                const extracted = await extractM3u8FromEmbed(candidate.url);
+                if (!extracted?.url) continue;
+
+                const extractedList =
+                  Array.isArray(extracted.sources) && extracted.sources.length > 0
+                    ? extracted.sources
+                    : [extracted];
+
+                extractedList.forEach((item, idx) => {
+                  const format: 'hls' | 'mp4' =
+                    item.type === 'mp4' || /\.mp4(\?|$)/i.test(item.url) ? 'mp4' : 'hls';
+                  const quality = item.quality || 'Auto';
+                  const baseName = candidate.label.replace(/\s*\(HLS\)$/i, '');
+                  sources.push({
+                    id: `embed-${candidate.key}-${idx + 1}`,
+                    label: `${baseName} ${quality} (${format.toUpperCase()})`,
+                    url: buildHlsProxyUrl(item.url, item.referer, item.origin, item.headers),
+                    format,
+                    quality,
+                  });
+                });
+
+                const seenSubs = new Set<string>();
+                extracted.subtitles.forEach((sub, idx) => {
+                  if (!sub.url || seenSubs.has(sub.url)) return;
+                  seenSubs.add(sub.url);
+                  subtitles.push({
+                    lang: sub.lang || `sub-${idx + 1}`,
+                    label: sub.label || `Subtitle ${idx + 1}`,
+                    url: buildHlsProxyUrl(sub.url, extracted.referer, extracted.origin),
+                  });
+                });
+                break;
+              } catch {
+                // Try next embed candidate
+              }
+            }
+
+            if (sources.length > 0) {
+              if (extractedCache.size >= 30) {
+                const oldest = extractedCache.keys().next().value;
+                if (oldest !== undefined) extractedCache.delete(oldest);
+              }
+              extractedCache.set(cacheKey, {
+                sources: [...sources],
+                subtitles: [...subtitles],
+                expiresAt: Date.now() + 5 * 60 * 1000,
+              });
             }
           }
 
@@ -351,7 +626,7 @@ const ytsProxyEntries = Object.fromEntries(
 )
 
 export default defineConfig({
-  plugins: [react(), imdbVideoDevPlugin(), mediaDevPlugin(), streamsDevPlugin()],
+  plugins: [react(), imdbVideoDevPlugin(), hlsProxyDevPlugin(), mediaDevPlugin(), streamsDevPlugin()],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),

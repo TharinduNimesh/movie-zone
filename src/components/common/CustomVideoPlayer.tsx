@@ -5,7 +5,6 @@ import {
   Maximize,
   Minimize,
   Pause,
-  PictureInPicture2,
   Play,
   RotateCcw,
   RotateCw,
@@ -30,10 +29,21 @@ interface SubtitlePrefs {
   bgOpacity: SubtitleBgOpacity;
 }
 
+export interface ExternalQualitySource {
+  key: string;
+  label: string;
+  quality?: string;
+  streamType?: "hls" | "mp4";
+}
+
 export interface CustomVideoPlayerProps {
   src: string;
   streamType?: "hls" | "mp4";
   subtitles?: SubtitleTrack[];
+  /** Optional direct quality variants (e.g., 2160p / 1080p / 480p MP4 sources) selectable inside the player */
+  qualitySources?: ExternalQualitySource[];
+  activeQualitySourceKey?: string;
+  onSelectQualitySource?: (key: string) => void;
   isLive?: boolean;
   /** Unique key for localStorage resume-from-last-timestamp (e.g. "movie:969681") */
   mediaKey?: string;
@@ -128,6 +138,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   src,
   streamType,
   subtitles = [],
+  qualitySources = [],
+  activeQualitySourceKey,
+  onSelectQualitySource,
   isLive = false,
   mediaKey,
   introRange,
@@ -165,6 +178,43 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const [openMenu, setOpenMenu] = useState<"quality" | "speed" | "subs" | null>(
     null
   );
+
+  const hasExternalQualities =
+    qualitySources.length > 1 && Boolean(onSelectQualitySource);
+  const showQualityMenu = hasExternalQualities || qualityLevels.length > 1;
+
+  const activeQualityBadge = (() => {
+    if (hasExternalQualities) {
+      const current = qualitySources.find((q) => q.key === activeQualitySourceKey);
+      return current?.quality || current?.label || "HD";
+    }
+    const lvl = qualityLevels.find((l) => l.index === activeQuality);
+    return lvl?.label || "Auto";
+  })();
+
+  const handleSelectExternalQuality = (key: string) => {
+    if (!onSelectQualitySource || key === activeQualitySourceKey) {
+      setOpenMenu(null);
+      return;
+    }
+    // Save current timestamp so switching quality resumes seamlessly
+    if (mediaKey && !isLive && videoRef.current) {
+      writeSavedProgress(
+        mediaKey,
+        videoRef.current.currentTime,
+        videoRef.current.duration
+      );
+    }
+    setOpenMenu(null);
+    onSelectQualitySource(key);
+  };
+
+  const GLASS_MENU_CLASS =
+    "absolute right-0 bottom-full mb-2.5 rounded-2xl bg-[#0e0e15]/80 backdrop-blur-2xl border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_24px_56px_-12px_rgba(0,0,0,0.92)]";
+  const GLASS_ITEM_ACTIVE =
+    "bg-white/[0.14] border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] text-white font-semibold";
+  const GLASS_ITEM_IDLE =
+    "border border-transparent text-neutral-300 hover:bg-white/[0.08] hover:text-white";
 
   const isHls = streamType === "hls" || /\.m3u8(\?.*)?$/i.test(src.trim());
 
@@ -441,16 +491,6 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     bumpControls();
   }, [bumpControls]);
 
-  const togglePip = useCallback(() => {
-    const v = videoRef.current;
-    if (!v || !document.pictureInPictureEnabled) return;
-    if (document.pictureInPictureElement) {
-      document.exitPictureInPicture().catch(() => {});
-    } else {
-      v.requestPictureInPicture?.().catch(() => {});
-    }
-  }, []);
-
   const selectQuality = (levelIndex: number) => {
     if (hlsRef.current) {
       hlsRef.current.currentLevel = levelIndex;
@@ -644,22 +684,23 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         </button>
       )}
 
-      {/* Liquid Glass Bottom Controls Bar */}
+      {/* Liquid Glass Bottom Controls Dock */}
       <div
-        className={`absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-3.5 pb-3 pt-10 transition-opacity duration-200 ${
+        className={`absolute inset-x-0 bottom-0 z-20 px-2.5 sm:px-3.5 pb-2.5 sm:pb-3.5 pt-12 bg-gradient-to-t from-black/85 via-black/35 to-transparent transition-opacity duration-200 ${
           showControls ? "opacity-100" : "opacity-0 pointer-events-none"
         }`}
       >
+        <div className="rounded-2xl bg-[#0e0e15]/68 backdrop-blur-2xl border border-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_16px_40px_-10px_rgba(0,0,0,0.85)] px-3 py-2">
         {/* Seek Bar */}
         {!isLive && (
-          <div className="relative mb-2.5 flex items-center h-4 group/seek">
+          <div className="relative mb-1.5 flex items-center h-4 group/seek">
             <div className="relative h-1 group-hover/seek:h-1.5 w-full rounded-full bg-white/20 overflow-hidden transition-all">
               <div
                 className="absolute inset-y-0 left-0 bg-white/35"
                 style={{ width: `${bufferedPct}%` }}
               />
               <div
-                className="absolute inset-y-0 left-0 bg-white"
+                className="absolute inset-y-0 left-0 bg-white shadow-[0_0_10px_rgba(255,255,255,0.65)]"
                 style={{ width: `${progressPct}%` }}
               />
             </div>
@@ -786,18 +827,18 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                   <Captions className="h-4 w-4" />
                 </button>
                 {openMenu === "subs" && (
-                  <div className="absolute right-0 bottom-full mb-2 w-52 rounded-2xl bg-[#141419]/95 border border-white/15 p-2 shadow-2xl space-y-2">
-                    <div className="space-y-0.5">
+                  <div className={`${GLASS_MENU_CLASS} w-56 p-2 space-y-2`}>
+                    <div className="space-y-0.5 max-h-48 overflow-y-auto pr-0.5">
                       <div className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
                         Subtitles
                       </div>
                       <button
                         type="button"
                         onClick={() => setActiveSubIndex(-1)}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs ${
+                        className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs transition-all ${
                           activeSubIndex === -1
-                            ? "bg-white/15 text-white font-semibold"
-                            : "text-neutral-300 hover:bg-white/10"
+                            ? GLASS_ITEM_ACTIVE
+                            : GLASS_ITEM_IDLE
                         }`}
                       >
                         Off
@@ -807,10 +848,10 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                           key={`${sub.lang}-${i}`}
                           type="button"
                           onClick={() => setActiveSubIndex(i)}
-                          className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs truncate ${
+                          className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs truncate transition-all ${
                             activeSubIndex === i
-                              ? "bg-white/15 text-white font-semibold"
-                              : "text-neutral-300 hover:bg-white/10"
+                              ? GLASS_ITEM_ACTIVE
+                              : GLASS_ITEM_IDLE
                           }`}
                         >
                           {sub.label}
@@ -827,7 +868,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                               key={sz}
                               type="button"
                               onClick={() => updateSubPrefs({ size: sz })}
-                              className={`px-2 py-0.5 rounded-md uppercase ${
+                              className={`px-2 py-0.5 rounded-full uppercase transition-all ${
                                 subPrefs.size === sz
                                   ? "bg-white text-neutral-950 font-bold"
                                   : "bg-white/10 text-neutral-300 hover:bg-white/15"
@@ -855,7 +896,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                               onClick={() =>
                                 updateSubPrefs({ bgOpacity: opt.v })
                               }
-                              className={`px-1.5 py-0.5 rounded-md ${
+                              className={`px-1.5 py-0.5 rounded-full transition-all ${
                                 subPrefs.bgOpacity === opt.v
                                   ? "bg-white text-neutral-950 font-bold"
                                   : "bg-white/10 text-neutral-300 hover:bg-white/15"
@@ -881,22 +922,29 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                   }
                   aria-label="Playback speed"
                   title="Playback speed"
-                  className="flex h-8 items-center gap-1 rounded-full px-2 text-[11px] font-semibold text-white/85 hover:bg-white/15 transition-colors"
+                  className={`flex h-8 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition-all ${
+                    openMenu === "speed"
+                      ? "bg-white/20 text-white border border-white/20"
+                      : "text-white/85 hover:bg-white/15 border border-transparent"
+                  }`}
                 >
                   <FastForward className="h-3.5 w-3.5" />
                   <span>{playbackRate}x</span>
                 </button>
                 {openMenu === "speed" && (
-                  <div className="absolute right-0 bottom-full mb-2 w-28 rounded-2xl bg-[#141419]/95 border border-white/15 p-1.5 shadow-2xl space-y-0.5">
+                  <div className={`${GLASS_MENU_CLASS} w-28 p-1.5 space-y-0.5`}>
+                    <div className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
+                      Speed
+                    </div>
                     {PLAYBACK_RATES.map((rate) => (
                       <button
                         key={rate}
                         type="button"
                         onClick={() => selectSpeed(rate)}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs ${
+                        className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs transition-all ${
                           playbackRate === rate
-                            ? "bg-white/15 text-white font-semibold"
-                            : "text-neutral-300 hover:bg-white/10"
+                            ? GLASS_ITEM_ACTIVE
+                            : GLASS_ITEM_IDLE
                         }`}
                       >
                         {rate}x
@@ -907,7 +955,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
               </div>
             )}
 
-            {qualityLevels.length > 1 && (
+            {showQualityMenu && (
               <div className="relative">
                 <button
                   type="button"
@@ -916,40 +964,73 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                   }
                   aria-label="Video quality"
                   title="Video quality"
-                  className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-white/15 text-white/85 transition-colors"
+                  className={`flex h-8 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-semibold transition-all ${
+                    openMenu === "quality"
+                      ? "bg-white/20 text-white border border-white/20 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]"
+                      : "bg-white/[0.08] hover:bg-white/[0.16] text-white/90 border border-white/[0.12]"
+                  }`}
                 >
-                  <Settings className="h-4 w-4" />
+                  <Settings className="h-3.5 w-3.5" />
+                  <span>{activeQualityBadge}</span>
                 </button>
                 {openMenu === "quality" && (
-                  <div className="absolute right-0 bottom-full mb-2 w-32 rounded-2xl bg-[#141419]/95 border border-white/15 p-1.5 shadow-2xl space-y-0.5">
-                    {qualityLevels.map((lvl) => (
-                      <button
-                        key={lvl.index}
-                        type="button"
-                        onClick={() => selectQuality(lvl.index)}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs ${
-                          activeQuality === lvl.index
-                            ? "bg-white/15 text-white font-semibold"
-                            : "text-neutral-300 hover:bg-white/10"
-                        }`}
-                      >
-                        {lvl.label}
-                      </button>
-                    ))}
+                  <div className={`${GLASS_MENU_CLASS} w-44 p-1.5 space-y-0.5`}>
+                    <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
+                      Quality
+                    </div>
+                    {hasExternalQualities
+                      ? qualitySources.map((q) => {
+                          const isActive = q.key === activeQualitySourceKey;
+                          const badge =
+                            q.quality === "2160p"
+                              ? "4K"
+                              : q.quality === "1080p" || q.quality === "720p"
+                              ? "HD"
+                              : q.streamType?.toUpperCase();
+                          return (
+                            <button
+                              key={q.key}
+                              type="button"
+                              onClick={() => handleSelectExternalQuality(q.key)}
+                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-xs transition-all ${
+                                isActive ? GLASS_ITEM_ACTIVE : GLASS_ITEM_IDLE
+                              }`}
+                            >
+                              <span className="truncate">
+                                {q.quality || q.label}
+                              </span>
+                              {badge && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold tracking-wider ${
+                                    isActive
+                                      ? "bg-white/20 text-white"
+                                      : "bg-white/[0.08] text-neutral-400"
+                                  }`}
+                                >
+                                  {badge}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })
+                      : qualityLevels.map((lvl) => (
+                          <button
+                            key={lvl.index}
+                            type="button"
+                            onClick={() => selectQuality(lvl.index)}
+                            className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs transition-all ${
+                              activeQuality === lvl.index
+                                ? GLASS_ITEM_ACTIVE
+                                : GLASS_ITEM_IDLE
+                            }`}
+                          >
+                            {lvl.label}
+                          </button>
+                        ))}
                   </div>
                 )}
               </div>
             )}
-
-            <button
-              type="button"
-              onClick={togglePip}
-              aria-label="Picture in Picture"
-              title="Picture in Picture"
-              className="hidden sm:flex h-8 w-8 items-center justify-center rounded-full hover:bg-white/15 text-white/85 transition-colors"
-            >
-              <PictureInPicture2 className="h-4 w-4" />
-            </button>
 
             <button
               type="button"
@@ -965,6 +1046,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
               )}
             </button>
           </div>
+        </div>
         </div>
       </div>
     </div>

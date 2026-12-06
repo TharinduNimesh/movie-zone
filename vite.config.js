@@ -45,24 +45,209 @@ var __generator = (this && this.__generator) || function (thisArg, body) {
         if (op[0] & 5) throw op[1]; return { value: op[0] ? op[1] : void 0, done: true };
     }
 };
+var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
+    if (pack || arguments.length === 2) for (var i = 0, l = from.length, ar; i < l; i++) {
+        if (ar || !(i in from)) {
+            if (!ar) ar = Array.prototype.slice.call(from, 0, i);
+            ar[i] = from[i];
+        }
+    }
+    return to.concat(ar || Array.prototype.slice.call(from));
+};
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
+import { Readable } from 'node:stream';
+function buildHlsProxyUrl(targetUrl, referer, origin, extraHeaders) {
+    var qs = new URLSearchParams({ url: targetUrl });
+    var merged = __assign({}, (extraHeaders || {}));
+    if (referer && !merged.Referer && !merged.referer)
+        merged.Referer = referer;
+    if (origin && !merged.Origin && !merged.origin)
+        merged.Origin = origin;
+    if (Object.keys(merged).length > 0) {
+        qs.set('h', Buffer.from(JSON.stringify(merged), 'utf8').toString('base64url'));
+    }
+    return "/api/hls-proxy?".concat(qs.toString());
+}
+function rewriteM3u8Playlist(body, baseUrl, extraHeaders) {
+    var resolveAndProxy = function (raw) {
+        try {
+            var resolved = new URL(raw.trim(), baseUrl).toString();
+            return buildHlsProxyUrl(resolved, undefined, undefined, extraHeaders);
+        }
+        catch (_a) {
+            return raw;
+        }
+    };
+    return body
+        .split(/\r?\n/)
+        .map(function (line) {
+        var trimmed = line.trim();
+        if (!trimmed)
+            return line;
+        if (trimmed.startsWith('#')) {
+            return line.replace(/URI="([^"]+)"/g, function (_, uri) { return "URI=\"".concat(resolveAndProxy(uri), "\""); });
+        }
+        return resolveAndProxy(trimmed);
+    })
+        .join('\n');
+}
+function hlsProxyDevPlugin() {
+    return {
+        name: 'hls-proxy-dev-middleware',
+        configureServer: function (server) {
+            var _this = this;
+            server.middlewares.use('/api/hls-proxy', function (req, res) { return __awaiter(_this, void 0, void 0, function () {
+                var parsed, targetUrl, referer, origin_1, rawH, extraHeaders, parsedH, headers, controller_1, connectTimer_1, upstream, contentType, isPlaylist, text, rewritten, isSrt, srtText, vttText, _i, _a, h, v, stream_1, _b;
+                return __generator(this, function (_c) {
+                    switch (_c.label) {
+                        case 0:
+                            res.setHeader('Access-Control-Allow-Origin', '*');
+                            _c.label = 1;
+                        case 1:
+                            _c.trys.push([1, 11, , 12]);
+                            parsed = new URL(req.url || '', 'http://localhost');
+                            targetUrl = parsed.searchParams.get('url') || '';
+                            referer = parsed.searchParams.get('referer') || '';
+                            origin_1 = parsed.searchParams.get('origin') || '';
+                            rawH = parsed.searchParams.get('h') || '';
+                            if (!/^https?:\/\//i.test(targetUrl)) {
+                                res.statusCode = 400;
+                                res.end('Invalid url');
+                                return [2 /*return*/];
+                            }
+                            extraHeaders = {};
+                            if (rawH) {
+                                try {
+                                    parsedH = JSON.parse(Buffer.from(rawH, 'base64url').toString('utf8'));
+                                    if (parsedH && typeof parsedH === 'object') {
+                                        extraHeaders = parsedH;
+                                    }
+                                }
+                                catch (_d) {
+                                    // Ignore malformed header payload
+                                }
+                            }
+                            if (referer && !extraHeaders.Referer && !extraHeaders.referer) {
+                                extraHeaders.Referer = referer;
+                            }
+                            if (origin_1 && !extraHeaders.Origin && !extraHeaders.origin) {
+                                extraHeaders.Origin = origin_1;
+                            }
+                            headers = __assign({}, extraHeaders);
+                            if (req.headers.range)
+                                headers['Range'] = String(req.headers.range);
+                            controller_1 = new AbortController();
+                            connectTimer_1 = setTimeout(function () { return controller_1.abort(); }, 20000);
+                            req.on('close', function () {
+                                clearTimeout(connectTimer_1);
+                                controller_1.abort();
+                            });
+                            return [4 /*yield*/, fetch(targetUrl, {
+                                    headers: headers,
+                                    signal: controller_1.signal,
+                                })];
+                        case 2:
+                            upstream = _c.sent();
+                            if (!(upstream.status === 403 && !headers['User-Agent'] && !headers['user-agent'])) return [3 /*break*/, 6];
+                            if (!upstream.body) return [3 /*break*/, 4];
+                            return [4 /*yield*/, upstream.body.cancel().catch(function () { })];
+                        case 3:
+                            _c.sent();
+                            _c.label = 4;
+                        case 4: return [4 /*yield*/, fetch(targetUrl, {
+                                headers: __assign({ 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36', Accept: '*/*' }, headers),
+                                signal: controller_1.signal,
+                            })];
+                        case 5:
+                            upstream = _c.sent();
+                            _c.label = 6;
+                        case 6:
+                            clearTimeout(connectTimer_1);
+                            if (!upstream.ok && upstream.status !== 206) {
+                                res.statusCode = upstream.status;
+                                res.end("Upstream error ".concat(upstream.status));
+                                return [2 /*return*/];
+                            }
+                            contentType = upstream.headers.get('content-type') || '';
+                            isPlaylist = /mpegurl/i.test(contentType) || /\.m3u8(\?|$)/i.test(targetUrl);
+                            if (!isPlaylist) return [3 /*break*/, 8];
+                            return [4 /*yield*/, upstream.text()];
+                        case 7:
+                            text = _c.sent();
+                            rewritten = text.trimStart().startsWith('#EXTM3U')
+                                ? rewriteM3u8Playlist(text, upstream.url || targetUrl, extraHeaders)
+                                : text;
+                            res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+                            res.end(rewritten);
+                            return [2 /*return*/];
+                        case 8:
+                            isSrt = /\.srt(\?|$)/i.test(targetUrl) || /subrip/i.test(contentType);
+                            if (!isSrt) return [3 /*break*/, 10];
+                            return [4 /*yield*/, upstream.text()];
+                        case 9:
+                            srtText = _c.sent();
+                            vttText = 'WEBVTT\n\n' +
+                                srtText
+                                    .replace(/^\uFEFF/, '')
+                                    .replace(/\r\n/g, '\n')
+                                    .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
+                            res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+                            res.end(vttText);
+                            return [2 /*return*/];
+                        case 10:
+                            res.statusCode = upstream.status;
+                            for (_i = 0, _a = ['content-type', 'content-length', 'content-range', 'accept-ranges']; _i < _a.length; _i++) {
+                                h = _a[_i];
+                                v = upstream.headers.get(h);
+                                if (v)
+                                    res.setHeader(h, v);
+                            }
+                            if (upstream.body) {
+                                stream_1 = Readable.fromWeb(upstream.body);
+                                stream_1.on('error', function () {
+                                    if (!res.headersSent)
+                                        res.statusCode = 502;
+                                    if (!res.destroyed)
+                                        res.destroy();
+                                });
+                                res.on('error', function () { return stream_1.destroy(); });
+                                res.on('close', function () { return stream_1.destroy(); });
+                                stream_1.pipe(res);
+                            }
+                            else {
+                                res.end();
+                            }
+                            return [3 /*break*/, 12];
+                        case 11:
+                            _b = _c.sent();
+                            res.statusCode = 502;
+                            res.end('Proxy error');
+                            return [3 /*break*/, 12];
+                        case 12: return [2 /*return*/];
+                    }
+                });
+            }); });
+        },
+    };
+}
 function mediaDevPlugin() {
+    var extractedCache = new Map();
     return {
         name: 'media-dev-middleware',
         configureServer: function (server) {
             var _this = this;
             server.middlewares.use('/api/media', function (req, res) { return __awaiter(_this, void 0, void 0, function () {
-                var parsed, segments, type_1, mediaId_1, season_1, episode_1, sources, subtitles, r2Base, rel, hlsUrl, head, _a, apiUrls, apiKey_1, settled, _i, settled_1, r, _b, _c, s, _d, _e, sub, _f;
+                var parsed, segments, type_1, mediaId_1, season_1, episode_1, sources_1, subtitles_1, r2Base, rel, hlsUrl, head, _a, apiUrls, apiKey_1, settled, _i, settled_1, r, _b, _c, s, _d, _e, sub, cacheKey, cached, embedCandidates, extractM3u8FromEmbed, _loop_1, _f, embedCandidates_1, candidate, state_1, oldest, _g;
                 var _this = this;
-                return __generator(this, function (_g) {
-                    switch (_g.label) {
+                return __generator(this, function (_h) {
+                    switch (_h.label) {
                         case 0:
                             res.setHeader('Content-Type', 'application/json; charset=utf-8');
-                            _g.label = 1;
+                            _h.label = 1;
                         case 1:
-                            _g.trys.push([1, 8, , 9]);
+                            _h.trys.push([1, 14, , 15]);
                             parsed = new URL(req.url || '', 'http://localhost');
                             segments = parsed.pathname.split('/').filter(Boolean);
                             type_1 = segments[0];
@@ -74,22 +259,22 @@ function mediaDevPlugin() {
                             }
                             season_1 = parsed.searchParams.get('season');
                             episode_1 = parsed.searchParams.get('episode');
-                            sources = [];
-                            subtitles = [];
+                            sources_1 = [];
+                            subtitles_1 = [];
                             r2Base = (process.env.MEDIA_R2_BASE_URL || '').replace(/\/+$/, '');
                             if (!r2Base) return [3 /*break*/, 5];
                             rel = type_1 === 'tv' && season_1 && episode_1
                                 ? "tv/".concat(mediaId_1, "/s").concat(season_1, "e").concat(episode_1)
                                 : "movie/".concat(mediaId_1);
                             hlsUrl = "".concat(r2Base, "/").concat(rel, "/master.m3u8");
-                            _g.label = 2;
+                            _h.label = 2;
                         case 2:
-                            _g.trys.push([2, 4, , 5]);
+                            _h.trys.push([2, 4, , 5]);
                             return [4 /*yield*/, fetch(hlsUrl, { method: 'HEAD', signal: AbortSignal.timeout(4000) })];
                         case 3:
-                            head = _g.sent();
+                            head = _h.sent();
                             if (head.ok) {
-                                sources.push({
+                                sources_1.push({
                                     id: 'r2-primary-hls',
                                     label: 'Primary CDN (HLS)',
                                     url: hlsUrl,
@@ -99,7 +284,7 @@ function mediaDevPlugin() {
                             }
                             return [3 /*break*/, 5];
                         case 4:
-                            _a = _g.sent();
+                            _a = _h.sent();
                             return [3 /*break*/, 5];
                         case 5:
                             apiUrls = (process.env.MEDIA_API_URLS || process.env.STREAM_API_URLS || '')
@@ -135,7 +320,7 @@ function mediaDevPlugin() {
                                     });
                                 }); }))];
                         case 6:
-                            settled = _g.sent();
+                            settled = _h.sent();
                             for (_i = 0, settled_1 = settled; _i < settled_1.length; _i++) {
                                 r = settled_1[_i];
                                 if (r.status !== 'fulfilled')
@@ -144,8 +329,8 @@ function mediaDevPlugin() {
                                     s = _c[_b];
                                     if (!s.url)
                                         continue;
-                                    sources.push({
-                                        id: s.id || "cdn-".concat(sources.length + 1),
+                                    sources_1.push({
+                                        id: s.id || "cdn-".concat(sources_1.length + 1),
                                         label: s.label || "CDN (".concat(s.quality || 'Auto', ")"),
                                         url: s.url,
                                         format: s.format === 'mp4' || s.type === 'mp4' || /\.mp4(\?.*)?$/i.test(s.url) ? 'mp4' : 'hls',
@@ -156,22 +341,117 @@ function mediaDevPlugin() {
                                     sub = _e[_d];
                                     if (!sub.url)
                                         continue;
-                                    subtitles.push({
+                                    subtitles_1.push({
                                         lang: sub.lang || 'en',
                                         label: sub.label || sub.lang || 'English',
                                         url: sub.url,
                                     });
                                 }
                             }
-                            _g.label = 7;
+                            _h.label = 7;
                         case 7:
-                            res.end(JSON.stringify({ sources: sources, subtitles: subtitles }));
-                            return [3 /*break*/, 9];
+                            if (!(sources_1.length === 0)) return [3 /*break*/, 13];
+                            cacheKey = "".concat(type_1, ":").concat(mediaId_1, ":").concat(season_1 !== null && season_1 !== void 0 ? season_1 : 0, ":").concat(episode_1 !== null && episode_1 !== void 0 ? episode_1 : 0);
+                            cached = extractedCache.get(cacheKey);
+                            if (cached && cached.expiresAt > Date.now()) {
+                                res.end(JSON.stringify({ sources: cached.sources, subtitles: cached.subtitles }));
+                                return [2 /*return*/];
+                            }
+                            embedCandidates = type_1 === 'tv' && season_1 && episode_1
+                                ? [
+                                    { key: 'vidlink', label: 'VidLink (HLS)', url: "https://vidlink.pro/tv/".concat(mediaId_1, "/").concat(season_1, "/").concat(episode_1) },
+                                    { key: 'vidsrc-xyz', label: 'VidSrc (HLS)', url: "https://vidsrc.xyz/embed/tv/".concat(mediaId_1, "/").concat(season_1, "/").concat(episode_1) },
+                                    { key: 'vidsrc-to', label: 'VidSrc.to (HLS)', url: "https://vidsrc.to/embed/tv/".concat(mediaId_1, "/").concat(season_1, "/").concat(episode_1) },
+                                ]
+                                : [
+                                    { key: 'vidlink', label: 'VidLink (HLS)', url: "https://vidlink.pro/movie/".concat(mediaId_1) },
+                                    { key: 'vidsrc-xyz', label: 'VidSrc (HLS)', url: "https://vidsrc.xyz/embed/movie/".concat(mediaId_1) },
+                                    { key: 'vidsrc-to', label: 'VidSrc.to (HLS)', url: "https://vidsrc.to/embed/movie/".concat(mediaId_1) },
+                                ];
+                            return [4 /*yield*/, import('./providers/embedExtractor.js')];
                         case 8:
-                            _f = _g.sent();
-                            res.end(JSON.stringify({ sources: [], subtitles: [] }));
+                            extractM3u8FromEmbed = (_h.sent()).extractM3u8FromEmbed;
+                            _loop_1 = function (candidate) {
+                                var extracted_1, extractedList, seenSubs_1, _j;
+                                return __generator(this, function (_k) {
+                                    switch (_k.label) {
+                                        case 0:
+                                            _k.trys.push([0, 2, , 3]);
+                                            return [4 /*yield*/, extractM3u8FromEmbed(candidate.url)];
+                                        case 1:
+                                            extracted_1 = _k.sent();
+                                            if (!(extracted_1 === null || extracted_1 === void 0 ? void 0 : extracted_1.url))
+                                                return [2 /*return*/, "continue"];
+                                            extractedList = Array.isArray(extracted_1.sources) && extracted_1.sources.length > 0
+                                                ? extracted_1.sources
+                                                : [extracted_1];
+                                            extractedList.forEach(function (item, idx) {
+                                                var format = item.type === 'mp4' || /\.mp4(\?|$)/i.test(item.url) ? 'mp4' : 'hls';
+                                                var quality = item.quality || 'Auto';
+                                                var baseName = candidate.label.replace(/\s*\(HLS\)$/i, '');
+                                                sources_1.push({
+                                                    id: "embed-".concat(candidate.key, "-").concat(idx + 1),
+                                                    label: "".concat(baseName, " ").concat(quality, " (").concat(format.toUpperCase(), ")"),
+                                                    url: buildHlsProxyUrl(item.url, item.referer, item.origin, item.headers),
+                                                    format: format,
+                                                    quality: quality,
+                                                });
+                                            });
+                                            seenSubs_1 = new Set();
+                                            extracted_1.subtitles.forEach(function (sub, idx) {
+                                                if (!sub.url || seenSubs_1.has(sub.url))
+                                                    return;
+                                                seenSubs_1.add(sub.url);
+                                                subtitles_1.push({
+                                                    lang: sub.lang || "sub-".concat(idx + 1),
+                                                    label: sub.label || "Subtitle ".concat(idx + 1),
+                                                    url: buildHlsProxyUrl(sub.url, extracted_1.referer, extracted_1.origin),
+                                                });
+                                            });
+                                            return [2 /*return*/, "break"];
+                                        case 2:
+                                            _j = _k.sent();
+                                            return [3 /*break*/, 3];
+                                        case 3: return [2 /*return*/];
+                                    }
+                                });
+                            };
+                            _f = 0, embedCandidates_1 = embedCandidates;
+                            _h.label = 9;
+                        case 9:
+                            if (!(_f < embedCandidates_1.length)) return [3 /*break*/, 12];
+                            candidate = embedCandidates_1[_f];
+                            return [5 /*yield**/, _loop_1(candidate)];
+                        case 10:
+                            state_1 = _h.sent();
+                            if (state_1 === "break")
+                                return [3 /*break*/, 12];
+                            _h.label = 11;
+                        case 11:
+                            _f++;
                             return [3 /*break*/, 9];
-                        case 9: return [2 /*return*/];
+                        case 12:
+                            if (sources_1.length > 0) {
+                                if (extractedCache.size >= 30) {
+                                    oldest = extractedCache.keys().next().value;
+                                    if (oldest !== undefined)
+                                        extractedCache.delete(oldest);
+                                }
+                                extractedCache.set(cacheKey, {
+                                    sources: __spreadArray([], sources_1, true),
+                                    subtitles: __spreadArray([], subtitles_1, true),
+                                    expiresAt: Date.now() + 5 * 60 * 1000,
+                                });
+                            }
+                            _h.label = 13;
+                        case 13:
+                            res.end(JSON.stringify({ sources: sources_1, subtitles: subtitles_1 }));
+                            return [3 /*break*/, 15];
+                        case 14:
+                            _g = _h.sent();
+                            res.end(JSON.stringify({ sources: [], subtitles: [] }));
+                            return [3 /*break*/, 15];
+                        case 15: return [2 /*return*/];
                     }
                 });
             }); });
@@ -402,7 +682,7 @@ var ytsProxyEntries = Object.fromEntries(Object.entries(ytsMirrors)
     ];
 }));
 export default defineConfig({
-    plugins: [react(), imdbVideoDevPlugin(), mediaDevPlugin(), streamsDevPlugin()],
+    plugins: [react(), imdbVideoDevPlugin(), hlsProxyDevPlugin(), mediaDevPlugin(), streamsDevPlugin()],
     resolve: {
         alias: {
             '@': path.resolve(__dirname, './src'),

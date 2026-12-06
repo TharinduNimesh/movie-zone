@@ -107,15 +107,57 @@ const VideoModal: React.FC = () => {
     [youtubeId]
   );
 
+  const directSources = useMemo(
+    () =>
+      sources.filter(
+        (s) =>
+          s.streamType === "hls" ||
+          s.streamType === "mp4" ||
+          isDirectStreamUrl(s.url)
+      ),
+    [sources]
+  );
+
+  // Collapse multiple direct quality variants into one "Direct" server pill in the top bar;
+  // individual qualities (2160p/1080p/480p/360p) are selected inside CustomVideoPlayer.
+  const serverBarSources = useMemo(() => {
+    if (directSources.length <= 1) return sources;
+    const activeDirect =
+      directSources.find(
+        (s) => s.key === activeSourceKey || s.url === embedUrl
+      ) || directSources[0];
+    const embedFallbacks = sources.filter(
+      (s) => !directSources.some((d) => d.key === s.key)
+    );
+    return [
+      {
+        ...activeDirect,
+        name: activeDirect.quality
+          ? `Direct · ${activeDirect.quality}`
+          : "Direct",
+      },
+      ...embedFallbacks,
+    ];
+  }, [sources, directSources, activeSourceKey, embedUrl]);
+
+  const handleSelectQualitySource = useCallback(
+    (key: string) => {
+      const target = directSources.find((s) => s.key === key);
+      if (target) selectSource(target);
+    },
+    [directSources, selectSource]
+  );
+
   // Determine the next fallback server for slow-stream quick switching
   const nextSource = useMemo(() => {
-    if (sources.length <= 1) return null;
-    const currentIdx = sources.findIndex(
+    if (serverBarSources.length <= 1) return null;
+    const currentIdx = serverBarSources.findIndex(
       (s) => s.key === activeSourceKey || s.url === embedUrl
     );
-    const nextIdx = currentIdx >= 0 ? (currentIdx + 1) % sources.length : 1;
-    return sources[nextIdx] || null;
-  }, [sources, activeSourceKey, embedUrl]);
+    const nextIdx =
+      currentIdx >= 0 ? (currentIdx + 1) % serverBarSources.length : 1;
+    return serverBarSources[nextIdx] || null;
+  }, [serverBarSources, activeSourceKey, embedUrl]);
 
   // Defer iframe mount briefly on fresh modal open so the open animation stays
   // locked at 60-120fps without third-party embed scripts stalling the first frames.
@@ -643,14 +685,14 @@ const VideoModal: React.FC = () => {
               </div>
 
               {/* Built-in Fast Liquid Glass Server Switcher Bar (when streaming a movie/episode) */}
-              {!isMinimized && !isTrailer && sources.length > 1 && (
+              {!isMinimized && !isTrailer && serverBarSources.length > 1 && (
                 <div className="flex items-center gap-1.5 overflow-x-auto hide-scrollbar px-2 pb-2">
                   <span className="inline-flex items-center gap-1 text-[11px] font-medium text-neutral-400 pr-1 shrink-0">
                     <Server className="w-3 h-3" />
                     <span>Server</span>
                   </span>
                   <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-white/[0.04] border border-white/10">
-                    {sources.map((src) => {
+                    {serverBarSources.map((src) => {
                       const active =
                         src.key === activeSourceKey || src.url === embedUrl;
                       return (
@@ -796,6 +838,17 @@ const VideoModal: React.FC = () => {
                     src={embedUrl}
                     streamType={directStreamType}
                     subtitles={subtitles}
+                    qualitySources={directSources.map((s) => ({
+                      key: s.key,
+                      label: s.name,
+                      quality: s.quality,
+                      streamType:
+                        s.streamType === "mp4" || /\.mp4(\?.*)?$/i.test(s.url)
+                          ? "mp4"
+                          : "hls",
+                    }))}
+                    activeQualitySourceKey={activeSourceObj?.key}
+                    onSelectQualitySource={handleSelectQualitySource}
                     isLive={isLive}
                     mediaKey={
                       mediaMeta
