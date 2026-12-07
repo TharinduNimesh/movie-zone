@@ -425,10 +425,12 @@ function mediaDevPlugin(): Plugin {
             }
 
             // Run both Direct 1 (fast pure-fetch HLS Auto) and Direct 2 (Playwright selectable qualities) in parallel
+            const pstreamModulePath = './providers/pstream.js';
+            const embedModulePath = './providers/embedExtractor.js';
             const pstreamTask = title
               ? (async () => {
                   try {
-                    const { extractPStream } = (await import('./providers/pstream.js')) as {
+                    const { extractPStream } = (await import(/* @vite-ignore */ pstreamModulePath)) as {
                       extractPStream: (args: {
                         tmdbId: string;
                         title: string;
@@ -470,7 +472,7 @@ function mediaDevPlugin(): Plugin {
                   : `https://vidlink.pro/movie/${mediaId}`;
               try {
                 const { extractM3u8FromEmbed } = (await import(
-                  './providers/embedExtractor.js'
+                  /* @vite-ignore */ embedModulePath
                 )) as {
                   extractM3u8FromEmbed: (embedUrl: string) => Promise<{
                     url: string;
@@ -570,11 +572,12 @@ function mediaDevPlugin(): Plugin {
 
             if (sources.length === 0 && title) {
               try {
+                const consumetModulePath = './providers/consumet.js';
                 const {
                   getFlixHQMovieStream,
                   getFlixHQTvStream,
                   getAnimeEpisodeStream,
-                } = (await import('./providers/consumet.js')) as {
+                } = (await import(/* @vite-ignore */ consumetModulePath)) as {
                   getFlixHQMovieStream: (movieTitle: string) => Promise<{
                     headers?: Record<string, string>;
                     sources?: Array<{ url?: string; isM3U8?: boolean; quality?: string }>;
@@ -698,8 +701,9 @@ function magnetsDevPlugin(): Plugin {
             return;
           }
 
+          const magnetsModulePath = './providers/magnets.js';
           const { getTorrentioMagnets, getEztvMagnets } = (await import(
-            './providers/magnets.js'
+            /* @vite-ignore */ magnetsModulePath
           )) as {
             getTorrentioMagnets: (args: {
               imdbId: string;

@@ -421,7 +421,7 @@ function mediaDevPlugin() {
         configureServer: function (server) {
             var _this = this;
             server.middlewares.use('/api/media', function (req, res) { return __awaiter(_this, void 0, void 0, function () {
-                var parsed, segments, type_1, mediaId_1, season_1, episode_1, title_1, year_1, sources_1, subtitles_1, r2Base, rel, hlsUrl, head, _a, apiUrls, apiKey_1, settled, _i, settled_1, r, _b, _c, s, _d, _e, sub, cacheKey, cached, pstreamTask, embedTask, _f, pstreamRes_1, embedRes_1, seenSubs_1, extractedList, primaryItem, primaryHeaders, primaryOk, _g, getFlixHQMovieStream, getFlixHQTvStream, getAnimeEpisodeStream, consumetRes, providerLabel_1, hdrs_1, seenSubs_2, _h, oldest, _j;
+                var parsed, segments, type_1, mediaId_1, season_1, episode_1, title_1, year_1, sources_1, subtitles_1, r2Base, rel, hlsUrl, head, _a, apiUrls, apiKey_1, settled, _i, settled_1, r, _b, _c, s, _d, _e, sub, cacheKey, cached, pstreamModulePath_1, embedModulePath_1, pstreamTask, embedTask, _f, pstreamRes_1, embedRes_1, seenSubs_1, extractedList, primaryItem, primaryHeaders, primaryOk, consumetModulePath, _g, getFlixHQMovieStream, getFlixHQTvStream, getAnimeEpisodeStream, consumetRes, providerLabel_1, hdrs_1, seenSubs_2, _h, oldest, _j;
                 var _this = this;
                 var _k, _l, _m;
                 return __generator(this, function (_o) {
@@ -542,6 +542,8 @@ function mediaDevPlugin() {
                                 res.end(JSON.stringify({ sources: cached.sources, subtitles: cached.subtitles }));
                                 return [2 /*return*/];
                             }
+                            pstreamModulePath_1 = './providers/pstream.js';
+                            embedModulePath_1 = './providers/embedExtractor.js';
                             pstreamTask = title_1
                                 ? (function () { return __awaiter(_this, void 0, void 0, function () {
                                     var extractPStream, _a;
@@ -549,7 +551,7 @@ function mediaDevPlugin() {
                                         switch (_b.label) {
                                             case 0:
                                                 _b.trys.push([0, 3, , 4]);
-                                                return [4 /*yield*/, import('./providers/pstream.js')];
+                                                return [4 /*yield*/, import(/* @vite-ignore */ pstreamModulePath_1)];
                                             case 1:
                                                 extractPStream = (_b.sent()).extractPStream;
                                                 return [4 /*yield*/, extractPStream({
@@ -580,7 +582,8 @@ function mediaDevPlugin() {
                                             _b.label = 1;
                                         case 1:
                                             _b.trys.push([1, 4, , 5]);
-                                            return [4 /*yield*/, import('./providers/embedExtractor.js')];
+                                            return [4 /*yield*/, import(
+                                                /* @vite-ignore */ embedModulePath_1)];
                                         case 2:
                                             extractM3u8FromEmbed = (_b.sent()).extractM3u8FromEmbed;
                                             return [4 /*yield*/, extractM3u8FromEmbed(embedUrl)];
@@ -664,7 +667,8 @@ function mediaDevPlugin() {
                             _o.label = 11;
                         case 11:
                             _o.trys.push([11, 19, , 20]);
-                            return [4 /*yield*/, import('./providers/consumet.js')];
+                            consumetModulePath = './providers/consumet.js';
+                            return [4 /*yield*/, import(/* @vite-ignore */ consumetModulePath)];
                         case 12:
                             _g = (_o.sent()), getFlixHQMovieStream = _g.getFlixHQMovieStream, getFlixHQTvStream = _g.getFlixHQTvStream, getAnimeEpisodeStream = _g.getAnimeEpisodeStream;
                             consumetRes = null;
@@ -751,7 +755,7 @@ function magnetsDevPlugin() {
         configureServer: function (server) {
             var _this = this;
             server.middlewares.use('/api/magnets', function (req, res) { return __awaiter(_this, void 0, void 0, function () {
-                var parsed, imdbId, type, season, episode, _a, getTorrentioMagnets, getEztvMagnets, magnets, _b;
+                var parsed, imdbId, type, season, episode, magnetsModulePath, _a, getTorrentioMagnets, getEztvMagnets, magnets, _b;
                 return __generator(this, function (_c) {
                     switch (_c.label) {
                         case 0:
@@ -770,7 +774,9 @@ function magnetsDevPlugin() {
                                 res.end(JSON.stringify({ magnets: [], error: 'Valid imdbId (tt...) is required' }));
                                 return [2 /*return*/];
                             }
-                            return [4 /*yield*/, import('./providers/magnets.js')];
+                            magnetsModulePath = './providers/magnets.js';
+                            return [4 /*yield*/, import(
+                                /* @vite-ignore */ magnetsModulePath)];
                         case 2:
                             _a = (_c.sent()), getTorrentioMagnets = _a.getTorrentioMagnets, getEztvMagnets = _a.getEztvMagnets;
                             return [4 /*yield*/, getTorrentioMagnets({ imdbId: imdbId, type: type, season: season, episode: episode }).catch(function () { return []; })];
