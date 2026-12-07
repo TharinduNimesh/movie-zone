@@ -47,14 +47,30 @@ function rewriteM3u8Playlist(
 }
 
 function hlsProxyDevPlugin(): Plugin {
+  const DEFAULT_UA =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+  const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
+  const RETRY_DELAYS_MS = [350, 900];
+
   return {
     name: 'hls-proxy-dev-middleware',
     configureServer(server) {
       server.middlewares.use('/api/hls-proxy', async (req, res) => {
         res.setHeader('Access-Control-Allow-Origin', '*');
+
+        let clientAborted = false;
+        let activeController: AbortController | null = null;
+        res.on('close', () => {
+          if (!res.writableEnded) {
+            clientAborted = true;
+            activeController?.abort();
+          }
+        });
+
+        let targetUrl = '';
         try {
           const parsed = new URL(req.url || '', 'http://localhost');
-          const targetUrl = parsed.searchParams.get('url') || '';
+          targetUrl = parsed.searchParams.get('url') || '';
           const referer = parsed.searchParams.get('referer') || '';
           const origin = parsed.searchParams.get('origin') || '';
           const rawH = parsed.searchParams.get('h') || '';
@@ -84,34 +100,72 @@ function hlsProxyDevPlugin(): Plugin {
           }
 
           const headers: Record<string, string> = { ...extraHeaders };
+          if (!headers['User-Agent'] && !headers['user-agent']) {
+            headers['User-Agent'] = DEFAULT_UA;
+          }
+          if (!headers['Accept'] && !headers['accept']) {
+            headers['Accept'] = '*/*';
+          }
           if (req.headers.range) headers['Range'] = String(req.headers.range);
 
-          const controller = new AbortController();
-          const connectTimer = setTimeout(() => controller.abort(), 20000);
-          req.on('close', () => {
-            clearTimeout(connectTimer);
-            controller.abort();
-          });
+          let upstream: Response | null = null;
+          let lastError: unknown;
 
-          let upstream = await fetch(targetUrl, {
-            headers,
-            signal: controller.signal,
-          });
-          if (upstream.status === 403 && !headers['User-Agent'] && !headers['user-agent']) {
-            if (upstream.body) await upstream.body.cancel().catch(() => {});
-            upstream = await fetch(targetUrl, {
-              headers: {
-                'User-Agent':
-                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-                Accept: '*/*',
-                ...headers,
-              },
-              signal: controller.signal,
-            });
+          for (let attempt = 0; attempt < 3; attempt++) {
+            if (clientAborted) return;
+
+            const controller = new AbortController();
+            activeController = controller;
+            const connectTimer = setTimeout(() => controller.abort(), 20000);
+
+            try {
+              const resp = await fetch(targetUrl, {
+                headers,
+                signal: controller.signal,
+              });
+              if (RETRYABLE_STATUSES.has(resp.status) && attempt < 2 && !clientAborted) {
+                if (resp.body) await resp.body.cancel().catch(() => {});
+                lastError = new Error(`HTTP ${resp.status}`);
+              } else {
+                upstream = resp;
+                break;
+              }
+            } catch (err) {
+              lastError = err;
+              if (clientAborted) return;
+            } finally {
+              clearTimeout(connectTimer);
+              if (activeController === controller) {
+                activeController = null;
+              }
+            }
+
+            if (attempt < 2) {
+              await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
+              if (clientAborted) return;
+            }
           }
-          clearTimeout(connectTimer);
+
+          if (clientAborted) return;
+
+          if (!upstream) {
+            const errObj = lastError as
+              | { code?: string; cause?: { code?: string }; message?: string }
+              | undefined;
+            const detail =
+              errObj?.cause?.code || errObj?.code || errObj?.message || 'unknown error';
+            console.warn('[hls-proxy] upstream failed:', targetUrl, detail);
+            if (!res.headersSent) {
+              res.statusCode = 502;
+              res.end('Proxy error');
+            } else if (!res.destroyed) {
+              res.destroy();
+            }
+            return;
+          }
 
           if (!upstream.ok && upstream.status !== 206) {
+            if (upstream.body) await upstream.body.cancel().catch(() => {});
             res.statusCode = upstream.status;
             res.end(`Upstream error ${upstream.status}`);
             return;
@@ -123,6 +177,7 @@ function hlsProxyDevPlugin(): Plugin {
 
           if (isPlaylist) {
             const text = await upstream.text();
+            if (clientAborted) return;
             const rewritten = text.trimStart().startsWith('#EXTM3U')
               ? rewriteM3u8Playlist(text, upstream.url || targetUrl, extraHeaders)
               : text;
@@ -134,6 +189,7 @@ function hlsProxyDevPlugin(): Plugin {
           const isSrt = /\.srt(\?|$)/i.test(targetUrl) || /subrip/i.test(contentType);
           if (isSrt) {
             const srtText = await upstream.text();
+            if (clientAborted) return;
             const vttText =
               'WEBVTT\n\n' +
               srtText
@@ -155,18 +211,37 @@ function hlsProxyDevPlugin(): Plugin {
               upstream.body as unknown as import('stream/web').ReadableStream
             );
             stream.on('error', () => {
-              if (!res.headersSent) res.statusCode = 502;
-              if (!res.destroyed) res.destroy();
+              if (!res.headersSent) {
+                res.statusCode = 502;
+                res.end('Proxy stream error');
+              } else if (!res.destroyed) {
+                res.destroy();
+              }
             });
-            res.on('error', () => stream.destroy());
-            res.on('close', () => stream.destroy());
+            res.on('error', () => {
+              if (!stream.destroyed) stream.destroy();
+            });
+            res.on('close', () => {
+              if (!res.writableEnded && !stream.destroyed) stream.destroy();
+            });
             stream.pipe(res);
           } else {
             res.end();
           }
-        } catch {
-          res.statusCode = 502;
-          res.end('Proxy error');
+        } catch (err) {
+          if (clientAborted) return;
+          const errObj = err as
+            | { code?: string; cause?: { code?: string }; message?: string }
+            | undefined;
+          const detail =
+            errObj?.cause?.code || errObj?.code || errObj?.message || 'unknown error';
+          console.warn('[hls-proxy] proxy error:', targetUrl || req.url, detail);
+          if (!res.headersSent) {
+            res.statusCode = 502;
+            res.end('Proxy error');
+          } else if (!res.destroyed) {
+            res.destroy();
+          }
         }
       });
     },

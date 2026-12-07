@@ -593,6 +593,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     }
 
     // Lazy-load hls.js for Chrome / Firefox / Edge
+    let recoveryTimer: number | null = null;
     (async () => {
       try {
         const { default: HlsLib } = await import("hls.js");
@@ -602,12 +603,53 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           return;
         }
 
+        const retryPolicy = {
+          maxNumRetry: 6,
+          retryDelayMs: 1000,
+          maxRetryDelayMs: 8000,
+          backoff: "exponential" as const,
+        };
+
         const hls = new HlsLib({
           enableWorker: true,
           lowLatencyMode: isLive,
           backBufferLength: 30,
+          fragLoadPolicy: {
+            default: {
+              maxTimeToFirstByteMs: 15000,
+              maxLoadTimeMs: 120000,
+              timeoutRetry: retryPolicy,
+              errorRetry: retryPolicy,
+            },
+          },
+          manifestLoadPolicy: {
+            default: {
+              maxTimeToFirstByteMs: 15000,
+              maxLoadTimeMs: 30000,
+              timeoutRetry: retryPolicy,
+              errorRetry: retryPolicy,
+            },
+          },
+          playlistLoadPolicy: {
+            default: {
+              maxTimeToFirstByteMs: 15000,
+              maxLoadTimeMs: 30000,
+              timeoutRetry: retryPolicy,
+              errorRetry: retryPolicy,
+            },
+          },
+          keyLoadPolicy: {
+            default: {
+              maxTimeToFirstByteMs: 15000,
+              maxLoadTimeMs: 30000,
+              timeoutRetry: retryPolicy,
+              errorRetry: retryPolicy,
+            },
+          },
         });
         hlsRef.current = hls;
+        let networkRecoveryAttempts = 0;
+        let mediaRecoveryAttempts = 0;
         hls.loadSource(src);
         hls.attachMedia(video);
 
@@ -630,9 +672,28 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           markReady();
         });
 
+        hls.on(HlsLib.Events.FRAG_LOADED, () => {
+          networkRecoveryAttempts = 0;
+        });
+
         hls.on(HlsLib.Events.ERROR, (_event, data) => {
           if (!data.fatal || cancelled) return;
-          if (data.type === HlsLib.ErrorTypes.MEDIA_ERROR) {
+          if (data.type === HlsLib.ErrorTypes.NETWORK_ERROR && networkRecoveryAttempts < 4) {
+            networkRecoveryAttempts += 1;
+            setIsBuffering(true);
+            if (recoveryTimer !== null) window.clearTimeout(recoveryTimer);
+            const delayMs = Math.min(1000 * 2 ** (networkRecoveryAttempts - 1), 6000);
+            recoveryTimer = window.setTimeout(() => {
+              recoveryTimer = null;
+              if (!cancelled && hlsRef.current === hls) {
+                hls.startLoad();
+              }
+            }, delayMs);
+          } else if (data.type === HlsLib.ErrorTypes.MEDIA_ERROR && mediaRecoveryAttempts < 2) {
+            mediaRecoveryAttempts += 1;
+            if (mediaRecoveryAttempts === 2) {
+              hls.swapAudioCodec();
+            }
             hls.recoverMediaError();
           } else {
             setIsBuffering(false);
@@ -656,6 +717,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     return () => {
       cancelled = true;
       if (resumeToastTimer !== null) window.clearTimeout(resumeToastTimer);
+      if (recoveryTimer !== null) window.clearTimeout(recoveryTimer);
       video.removeEventListener("loadedmetadata", onCanResume);
       video.removeEventListener("durationchange", onCanResume);
       video.removeEventListener("canplay", onCanResume);

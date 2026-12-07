@@ -94,19 +94,32 @@ function rewriteM3u8Playlist(body, baseUrl, extraHeaders) {
         .join('\n');
 }
 function hlsProxyDevPlugin() {
+    var DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+    var RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
+    var RETRY_DELAYS_MS = [350, 900];
     return {
         name: 'hls-proxy-dev-middleware',
         configureServer: function (server) {
             var _this = this;
             server.middlewares.use('/api/hls-proxy', function (req, res) { return __awaiter(_this, void 0, void 0, function () {
-                var parsed, targetUrl, referer, origin_1, rawH, extraHeaders, parsedH, headers, controller_1, connectTimer_1, upstream, contentType, isPlaylist, text, rewritten, isSrt, srtText, vttText, _i, _a, h, v, stream_1, _b;
-                return __generator(this, function (_c) {
-                    switch (_c.label) {
+                var clientAborted, activeController, targetUrl, parsed, referer, origin_1, rawH, extraHeaders, parsedH, headers, upstream, lastError, _loop_1, attempt, state_1, errObj, detail, contentType, isPlaylist, text, rewritten, isSrt, srtText, vttText, _i, _a, h, v, stream_1, err_1, errObj, detail;
+                var _b, _c;
+                return __generator(this, function (_d) {
+                    switch (_d.label) {
                         case 0:
                             res.setHeader('Access-Control-Allow-Origin', '*');
-                            _c.label = 1;
+                            clientAborted = false;
+                            activeController = null;
+                            res.on('close', function () {
+                                if (!res.writableEnded) {
+                                    clientAborted = true;
+                                    activeController === null || activeController === void 0 ? void 0 : activeController.abort();
+                                }
+                            });
+                            targetUrl = '';
+                            _d.label = 1;
                         case 1:
-                            _c.trys.push([1, 11, , 12]);
+                            _d.trys.push([1, 13, , 14]);
                             parsed = new URL(req.url || '', 'http://localhost');
                             targetUrl = parsed.searchParams.get('url') || '';
                             referer = parsed.searchParams.get('referer') || '';
@@ -125,7 +138,7 @@ function hlsProxyDevPlugin() {
                                         extraHeaders = parsedH;
                                     }
                                 }
-                                catch (_d) {
+                                catch (_e) {
                                     // Ignore malformed header payload
                                 }
                             }
@@ -136,58 +149,136 @@ function hlsProxyDevPlugin() {
                                 extraHeaders.Origin = origin_1;
                             }
                             headers = __assign({}, extraHeaders);
+                            if (!headers['User-Agent'] && !headers['user-agent']) {
+                                headers['User-Agent'] = DEFAULT_UA;
+                            }
+                            if (!headers['Accept'] && !headers['accept']) {
+                                headers['Accept'] = '*/*';
+                            }
                             if (req.headers.range)
                                 headers['Range'] = String(req.headers.range);
-                            controller_1 = new AbortController();
-                            connectTimer_1 = setTimeout(function () { return controller_1.abort(); }, 20000);
-                            req.on('close', function () {
-                                clearTimeout(connectTimer_1);
-                                controller_1.abort();
-                            });
-                            return [4 /*yield*/, fetch(targetUrl, {
-                                    headers: headers,
-                                    signal: controller_1.signal,
-                                })];
+                            upstream = null;
+                            lastError = void 0;
+                            _loop_1 = function (attempt) {
+                                var controller, connectTimer, resp, err_2;
+                                return __generator(this, function (_f) {
+                                    switch (_f.label) {
+                                        case 0:
+                                            if (clientAborted)
+                                                return [2 /*return*/, { value: void 0 }];
+                                            controller = new AbortController();
+                                            activeController = controller;
+                                            connectTimer = setTimeout(function () { return controller.abort(); }, 20000);
+                                            _f.label = 1;
+                                        case 1:
+                                            _f.trys.push([1, 7, 8, 9]);
+                                            return [4 /*yield*/, fetch(targetUrl, {
+                                                    headers: headers,
+                                                    signal: controller.signal,
+                                                })];
+                                        case 2:
+                                            resp = _f.sent();
+                                            if (!(RETRYABLE_STATUSES.has(resp.status) && attempt < 2 && !clientAborted)) return [3 /*break*/, 5];
+                                            if (!resp.body) return [3 /*break*/, 4];
+                                            return [4 /*yield*/, resp.body.cancel().catch(function () { })];
+                                        case 3:
+                                            _f.sent();
+                                            _f.label = 4;
+                                        case 4:
+                                            lastError = new Error("HTTP ".concat(resp.status));
+                                            return [3 /*break*/, 6];
+                                        case 5:
+                                            upstream = resp;
+                                            return [2 /*return*/, "break"];
+                                        case 6: return [3 /*break*/, 9];
+                                        case 7:
+                                            err_2 = _f.sent();
+                                            lastError = err_2;
+                                            if (clientAborted)
+                                                return [2 /*return*/, { value: void 0 }];
+                                            return [3 /*break*/, 9];
+                                        case 8:
+                                            clearTimeout(connectTimer);
+                                            if (activeController === controller) {
+                                                activeController = null;
+                                            }
+                                            return [7 /*endfinally*/];
+                                        case 9:
+                                            if (!(attempt < 2)) return [3 /*break*/, 11];
+                                            return [4 /*yield*/, new Promise(function (resolve) { return setTimeout(resolve, RETRY_DELAYS_MS[attempt]); })];
+                                        case 10:
+                                            _f.sent();
+                                            if (clientAborted)
+                                                return [2 /*return*/, { value: void 0 }];
+                                            _f.label = 11;
+                                        case 11: return [2 /*return*/];
+                                    }
+                                });
+                            };
+                            attempt = 0;
+                            _d.label = 2;
                         case 2:
-                            upstream = _c.sent();
-                            if (!(upstream.status === 403 && !headers['User-Agent'] && !headers['user-agent'])) return [3 /*break*/, 6];
-                            if (!upstream.body) return [3 /*break*/, 4];
-                            return [4 /*yield*/, upstream.body.cancel().catch(function () { })];
+                            if (!(attempt < 3)) return [3 /*break*/, 5];
+                            return [5 /*yield**/, _loop_1(attempt)];
                         case 3:
-                            _c.sent();
-                            _c.label = 4;
-                        case 4: return [4 /*yield*/, fetch(targetUrl, {
-                                headers: __assign({ 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36', Accept: '*/*' }, headers),
-                                signal: controller_1.signal,
-                            })];
+                            state_1 = _d.sent();
+                            if (typeof state_1 === "object")
+                                return [2 /*return*/, state_1.value];
+                            if (state_1 === "break")
+                                return [3 /*break*/, 5];
+                            _d.label = 4;
+                        case 4:
+                            attempt++;
+                            return [3 /*break*/, 2];
                         case 5:
-                            upstream = _c.sent();
-                            _c.label = 6;
-                        case 6:
-                            clearTimeout(connectTimer_1);
-                            if (!upstream.ok && upstream.status !== 206) {
-                                res.statusCode = upstream.status;
-                                res.end("Upstream error ".concat(upstream.status));
+                            if (clientAborted)
+                                return [2 /*return*/];
+                            if (!upstream) {
+                                errObj = lastError;
+                                detail = ((_b = errObj === null || errObj === void 0 ? void 0 : errObj.cause) === null || _b === void 0 ? void 0 : _b.code) || (errObj === null || errObj === void 0 ? void 0 : errObj.code) || (errObj === null || errObj === void 0 ? void 0 : errObj.message) || 'unknown error';
+                                console.warn('[hls-proxy] upstream failed:', targetUrl, detail);
+                                if (!res.headersSent) {
+                                    res.statusCode = 502;
+                                    res.end('Proxy error');
+                                }
+                                else if (!res.destroyed) {
+                                    res.destroy();
+                                }
                                 return [2 /*return*/];
                             }
+                            if (!(!upstream.ok && upstream.status !== 206)) return [3 /*break*/, 8];
+                            if (!upstream.body) return [3 /*break*/, 7];
+                            return [4 /*yield*/, upstream.body.cancel().catch(function () { })];
+                        case 6:
+                            _d.sent();
+                            _d.label = 7;
+                        case 7:
+                            res.statusCode = upstream.status;
+                            res.end("Upstream error ".concat(upstream.status));
+                            return [2 /*return*/];
+                        case 8:
                             contentType = upstream.headers.get('content-type') || '';
                             isPlaylist = /mpegurl/i.test(contentType) || /\.m3u8(\?|$)/i.test(targetUrl);
-                            if (!isPlaylist) return [3 /*break*/, 8];
+                            if (!isPlaylist) return [3 /*break*/, 10];
                             return [4 /*yield*/, upstream.text()];
-                        case 7:
-                            text = _c.sent();
+                        case 9:
+                            text = _d.sent();
+                            if (clientAborted)
+                                return [2 /*return*/];
                             rewritten = text.trimStart().startsWith('#EXTM3U')
                                 ? rewriteM3u8Playlist(text, upstream.url || targetUrl, extraHeaders)
                                 : text;
                             res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
                             res.end(rewritten);
                             return [2 /*return*/];
-                        case 8:
+                        case 10:
                             isSrt = /\.srt(\?|$)/i.test(targetUrl) || /subrip/i.test(contentType);
-                            if (!isSrt) return [3 /*break*/, 10];
+                            if (!isSrt) return [3 /*break*/, 12];
                             return [4 /*yield*/, upstream.text()];
-                        case 9:
-                            srtText = _c.sent();
+                        case 11:
+                            srtText = _d.sent();
+                            if (clientAborted)
+                                return [2 /*return*/];
                             vttText = 'WEBVTT\n\n' +
                                 srtText
                                     .replace(/^\uFEFF/, '')
@@ -196,7 +287,7 @@ function hlsProxyDevPlugin() {
                             res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
                             res.end(vttText);
                             return [2 /*return*/];
-                        case 10:
+                        case 12:
                             res.statusCode = upstream.status;
                             for (_i = 0, _a = ['content-type', 'content-length', 'content-range', 'accept-ranges']; _i < _a.length; _i++) {
                                 h = _a[_i];
@@ -207,25 +298,44 @@ function hlsProxyDevPlugin() {
                             if (upstream.body) {
                                 stream_1 = Readable.fromWeb(upstream.body);
                                 stream_1.on('error', function () {
-                                    if (!res.headersSent)
+                                    if (!res.headersSent) {
                                         res.statusCode = 502;
-                                    if (!res.destroyed)
+                                        res.end('Proxy stream error');
+                                    }
+                                    else if (!res.destroyed) {
                                         res.destroy();
+                                    }
                                 });
-                                res.on('error', function () { return stream_1.destroy(); });
-                                res.on('close', function () { return stream_1.destroy(); });
+                                res.on('error', function () {
+                                    if (!stream_1.destroyed)
+                                        stream_1.destroy();
+                                });
+                                res.on('close', function () {
+                                    if (!res.writableEnded && !stream_1.destroyed)
+                                        stream_1.destroy();
+                                });
                                 stream_1.pipe(res);
                             }
                             else {
                                 res.end();
                             }
-                            return [3 /*break*/, 12];
-                        case 11:
-                            _b = _c.sent();
-                            res.statusCode = 502;
-                            res.end('Proxy error');
-                            return [3 /*break*/, 12];
-                        case 12: return [2 /*return*/];
+                            return [3 /*break*/, 14];
+                        case 13:
+                            err_1 = _d.sent();
+                            if (clientAborted)
+                                return [2 /*return*/];
+                            errObj = err_1;
+                            detail = ((_c = errObj === null || errObj === void 0 ? void 0 : errObj.cause) === null || _c === void 0 ? void 0 : _c.code) || (errObj === null || errObj === void 0 ? void 0 : errObj.code) || (errObj === null || errObj === void 0 ? void 0 : errObj.message) || 'unknown error';
+                            console.warn('[hls-proxy] proxy error:', targetUrl || req.url, detail);
+                            if (!res.headersSent) {
+                                res.statusCode = 502;
+                                res.end('Proxy error');
+                            }
+                            else if (!res.destroyed) {
+                                res.destroy();
+                            }
+                            return [3 /*break*/, 14];
+                        case 14: return [2 /*return*/];
                     }
                 });
             }); });
