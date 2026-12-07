@@ -90,11 +90,48 @@ const PROGRESS_STORAGE_KEY = "mz:playback_progress:v1";
 const SUBTITLE_PREFS_KEY = "mz:subtitle_prefs:v1";
 const MAX_PROGRESS_ENTRIES = 100;
 
-const SUBTITLE_FONT_SIZES: Record<SubtitleSize, string> = {
-  sm: "0.95rem",
-  md: "1.18rem",
-  lg: "1.45rem",
+const SUBTITLE_FONT_SIZES_INLINE: Record<SubtitleSize, string> = {
+  sm: "clamp(11px, 2.2vmin, 15px)",
+  md: "clamp(13px, 2.7vmin, 19px)",
+  lg: "clamp(15px, 3.3vmin, 24px)",
 };
+
+const SUBTITLE_FONT_SIZES_FULLSCREEN: Record<SubtitleSize, string> = {
+  sm: "clamp(13px, 3.6vmin, 20px)",
+  md: "clamp(15px, 4.4vmin, 26px)",
+  lg: "clamp(18px, 5.2vmin, 34px)",
+};
+
+type FullscreenElementWithWebkit = HTMLDivElement & {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+};
+
+type DocumentWithWebkit = Document & {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void> | void;
+};
+
+type VideoWithWebkitFs = HTMLVideoElement & {
+  webkitEnterFullscreen?: () => void;
+  webkitExitFullscreen?: () => void;
+};
+
+type ScreenOrientationWithLock = ScreenOrientation & {
+  lock?: (orientation: string) => Promise<void>;
+};
+
+function formatCueText(raw: string): string {
+  return raw
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/?(?:i|b|u|c|v|font|ruby|rt|lang)\b[^>]*>/gi, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .trim();
+}
 
 function readSavedProgress(mediaKey?: string): number {
   if (!mediaKey || typeof window === "undefined") return 0;
@@ -231,8 +268,12 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const [volume, setVolume] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isNativeVideoFs, setIsNativeVideoFs] = useState(false);
+  const [activeCueText, setActiveCueText] = useState("");
   const [showControls, setShowControls] = useState(true);
   const [resumedLabel, setResumedLabel] = useState<string | null>(null);
+  const lastCueTextRef = useRef("");
+  const syncTracksRef = useRef<(() => void) | null>(null);
 
   const [qualityLevels, setQualityLevels] = useState<QualityLevel[]>([
     { index: -1, label: "Auto" },
@@ -424,7 +465,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   };
 
   const GLASS_MENU_CLASS =
-    "absolute right-0 bottom-full mb-1.5 sm:mb-2.5 max-h-40 sm:max-h-80 overflow-y-auto overscroll-contain rounded-2xl bg-[#0e0e15]/88 backdrop-blur-2xl border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_24px_56px_-12px_rgba(0,0,0,0.92)]";
+    "absolute right-0 bottom-full mb-1.5 sm:mb-2.5 max-h-[min(10rem,55dvh)] sm:max-h-[min(20rem,calc(100dvh-6.5rem))] overflow-y-auto overscroll-contain rounded-2xl bg-[#0e0e15]/88 backdrop-blur-2xl border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_24px_56px_-12px_rgba(0,0,0,0.92)]";
   const GLASS_ITEM_ACTIVE =
     "bg-white/[0.14] border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] text-white font-semibold";
   const GLASS_ITEM_IDLE =
@@ -733,7 +774,36 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     setSubSyncOffset(0);
   }, [activeSubIndex]);
 
-  // Sync HTML5 textTracks + apply live subtitle sync offset & cue position/alignment
+  const updateActiveCueText = useCallback(
+    (track?: TextTrack) => {
+      if (!track || isNativeVideoFs) {
+        if (lastCueTextRef.current !== "") {
+          lastCueTextRef.current = "";
+          setActiveCueText("");
+        }
+        return;
+      }
+      const activeCues = track.activeCues;
+      const lines: string[] = [];
+      if (activeCues) {
+        for (let i = 0; i < activeCues.length; i++) {
+          const cue = activeCues[i] as VTTCue | undefined;
+          if (cue && typeof cue.text === "string") {
+            const formatted = formatCueText(cue.text);
+            if (formatted) lines.push(formatted);
+          }
+        }
+      }
+      const nextText = lines.join("\n");
+      if (lastCueTextRef.current !== nextText) {
+        lastCueTextRef.current = nextText;
+        setActiveCueText(nextText);
+      }
+    },
+    [isNativeVideoFs]
+  );
+
+  // Sync HTML5 textTracks + apply live subtitle sync offset & drive custom overlay
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
@@ -759,28 +829,37 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         if (cue.startTime !== nextStart) cue.startTime = nextStart;
         if (cue.endTime !== nextEnd) cue.endTime = nextEnd;
 
-        try {
-          cue.snapToLines = false;
-          cue.line = linePct;
-          cue.align = subPrefs.align;
-          cue.position = posPct;
-        } catch {
-          // Some browsers restrict certain cue properties
+        if (isNativeVideoFs) {
+          try {
+            cue.snapToLines = false;
+            cue.line = linePct;
+            cue.align = subPrefs.align;
+            cue.position = posPct;
+            cue.size = 90;
+          } catch {
+            // Some browsers restrict certain cue properties
+          }
         }
       }
     };
 
     const sync = () => {
       const tracks = video.textTracks;
+      let activeTrackFound: TextTrack | undefined;
       for (let i = 0; i < tracks.length; i++) {
         const isActive = i === activeSubIndex;
-        tracks[i].mode = isActive ? "showing" : "hidden";
         if (isActive) {
+          tracks[i].mode = isNativeVideoFs ? "showing" : "hidden";
           applyCueLayoutAndSync(tracks[i]);
+          activeTrackFound = tracks[i];
+        } else {
+          tracks[i].mode = "disabled";
         }
       }
+      updateActiveCueText(activeTrackFound);
     };
 
+    syncTracksRef.current = sync;
     sync();
     const raf = window.requestAnimationFrame(sync);
     const timer = window.setTimeout(sync, 350);
@@ -788,25 +867,101 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     const activeTrack =
       activeSubIndex >= 0 ? video.textTracks[activeSubIndex] : undefined;
     const onCueChange = () => {
-      if (activeTrack) applyCueLayoutAndSync(activeTrack);
+      if (activeTrack) {
+        applyCueLayoutAndSync(activeTrack);
+        updateActiveCueText(activeTrack);
+      }
     };
     activeTrack?.addEventListener("cuechange", onCueChange);
 
     return () => {
+      if (syncTracksRef.current === sync) {
+        syncTracksRef.current = null;
+      }
       window.cancelAnimationFrame(raf);
       window.clearTimeout(timer);
       activeTrack?.removeEventListener("cuechange", onCueChange);
     };
-  }, [activeSubIndex, allSubtitles, subSyncOffset, subPrefs.positionY, subPrefs.align]);
+  }, [
+    activeSubIndex,
+    allSubtitles,
+    subSyncOffset,
+    subPrefs.positionY,
+    subPrefs.align,
+    isNativeVideoFs,
+    updateActiveCueText,
+  ]);
 
-  // Track fullscreen state
+  const lockLandscapeIfMobile = useCallback(() => {
+    if (typeof window === "undefined") return;
+    const isCoarseOrSmall =
+      window.matchMedia?.("(pointer: coarse)")?.matches ||
+      Math.min(
+        window.screen?.width || window.innerWidth,
+        window.screen?.height || window.innerHeight
+      ) <= 900;
+    if (!isCoarseOrSmall) return;
+
+    const v = videoRef.current;
+    if (v && v.videoWidth > 0 && v.videoHeight > v.videoWidth) {
+      return;
+    }
+
+    try {
+      const orientation = window.screen?.orientation as
+        | ScreenOrientationWithLock
+        | undefined;
+      orientation?.lock?.("landscape")?.catch?.(() => {});
+    } catch {
+      // Ignore unsupported orientation lock
+    }
+  }, []);
+
+  const unlockOrientation = useCallback(() => {
+    if (typeof window === "undefined") return;
+    try {
+      window.screen?.orientation?.unlock?.();
+    } catch {
+      // Ignore unsupported orientation unlock
+    }
+  }, []);
+
+  // Track fullscreen state (+ mobile orientation lock/unlock & iOS native video fullscreen)
   useEffect(() => {
+    const doc = document as DocumentWithWebkit;
     const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const fsActive = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+      setIsFullscreen(fsActive);
+      if (fsActive) {
+        lockLandscapeIfMobile();
+      } else {
+        unlockOrientation();
+      }
     };
     document.addEventListener("fullscreenchange", onFsChange);
-    return () => document.removeEventListener("fullscreenchange", onFsChange);
-  }, []);
+    document.addEventListener("webkitfullscreenchange", onFsChange);
+
+    const video = videoRef.current;
+    const onWebkitBeginFs = () => {
+      setIsNativeVideoFs(true);
+      setIsFullscreen(true);
+    };
+    const onWebkitEndFs = () => {
+      setIsNativeVideoFs(false);
+      setIsFullscreen(false);
+      unlockOrientation();
+    };
+    video?.addEventListener("webkitbeginfullscreen", onWebkitBeginFs);
+    video?.addEventListener("webkitendfullscreen", onWebkitEndFs);
+
+    return () => {
+      document.removeEventListener("fullscreenchange", onFsChange);
+      document.removeEventListener("webkitfullscreenchange", onFsChange);
+      video?.removeEventListener("webkitbeginfullscreen", onWebkitBeginFs);
+      video?.removeEventListener("webkitendfullscreen", onWebkitEndFs);
+      unlockOrientation();
+    };
+  }, [lockLandscapeIfMobile, unlockOrientation]);
 
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
@@ -854,6 +1009,47 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     }, 200);
   }, [togglePlay]);
 
+  const toggleFullscreen = useCallback(() => {
+    const el = containerRef.current as FullscreenElementWithWebkit | null;
+    const doc = document as DocumentWithWebkit;
+    const video = videoRef.current as VideoWithWebkitFs | null;
+    if (!el) return;
+
+    const fsElement = doc.fullscreenElement || doc.webkitFullscreenElement;
+    if (!fsElement && !isNativeVideoFs) {
+      if (el.requestFullscreen) {
+        Promise.resolve(el.requestFullscreen())
+          .then(() => lockLandscapeIfMobile())
+          .catch(() => {});
+      } else if (el.webkitRequestFullscreen) {
+        Promise.resolve(el.webkitRequestFullscreen())
+          .then(() => lockLandscapeIfMobile())
+          .catch(() => {});
+      } else if (video?.webkitEnterFullscreen) {
+        try {
+          video.webkitEnterFullscreen();
+          lockLandscapeIfMobile();
+        } catch {
+          // Ignore iOS fullscreen errors
+        }
+      }
+    } else {
+      unlockOrientation();
+      if (doc.exitFullscreen && doc.fullscreenElement) {
+        doc.exitFullscreen().catch(() => {});
+      } else if (doc.webkitExitFullscreen && doc.webkitFullscreenElement) {
+        Promise.resolve(doc.webkitExitFullscreen()).catch(() => {});
+      } else if (isNativeVideoFs && video?.webkitExitFullscreen) {
+        try {
+          video.webkitExitFullscreen();
+        } catch {
+          // Ignore iOS exit fullscreen errors
+        }
+      }
+    }
+    bumpControls();
+  }, [isNativeVideoFs, lockLandscapeIfMobile, unlockOrientation, bumpControls]);
+
   const handleVideoDoubleClick = useCallback(
     (e: React.MouseEvent<HTMLVideoElement>) => {
       if (clickTimerRef.current !== null) {
@@ -867,17 +1063,10 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       } else if (!isLive && relX > 0.68) {
         skip(10);
       } else {
-        const el = containerRef.current;
-        if (!el) return;
-        if (!document.fullscreenElement) {
-          el.requestFullscreen?.().catch(() => {});
-        } else {
-          document.exitFullscreen?.().catch(() => {});
-        }
-        bumpControls();
+        toggleFullscreen();
       }
     },
-    [isLive, skip, bumpControls]
+    [isLive, skip, toggleFullscreen]
   );
 
   const handleSkipIntro = useCallback(() => {
@@ -911,17 +1100,6 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     if (!v) return;
     v.muted = !v.muted;
     setIsMuted(v.muted);
-    bumpControls();
-  }, [bumpControls]);
-
-  const toggleFullscreen = useCallback(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    if (!document.fullscreenElement) {
-      el.requestFullscreen?.().catch(() => {});
-    } else {
-      document.exitFullscreen?.().catch(() => {});
-    }
     bumpControls();
   }, [bumpControls]);
 
@@ -1000,18 +1178,25 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           setOpenMenu(null);
         }
       }}
-      className={`relative h-full w-full bg-black select-none group ${
-        !showControls && isPlaying ? "cursor-none" : ""
-      }`}
+      className={`mz-player-container relative h-full w-full bg-black select-none group ${
+        isFullscreen ? "overflow-hidden" : ""
+      } ${!showControls && isPlaying ? "cursor-none" : ""}`}
     >
-      {/* Dynamic WebVTT cue styling */}
+      {/* Dynamic WebVTT cue styling (fallback for iOS native fullscreen) + fullscreen sizing */}
       <style>{`
         .mz-custom-video::cue {
-          font-size: ${SUBTITLE_FONT_SIZES[subPrefs.size]};
+          font-size: ${SUBTITLE_FONT_SIZES_FULLSCREEN[subPrefs.size]};
           background-color: rgba(0, 0, 0, ${subPrefs.bgOpacity});
           color: ${subPrefs.color};
           text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
           line-height: 1.4;
+          white-space: pre-line;
+        }
+        .mz-player-container:fullscreen,
+        .mz-player-container:-webkit-full-screen {
+          width: 100% !important;
+          height: 100% !important;
+          border-radius: 0 !important;
         }
       `}</style>
 
@@ -1055,10 +1240,17 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
               writeSavedProgress(mediaKey, v.currentTime, v.duration);
             }
           }
+          if (activeSubIndex >= 0 && !isNativeVideoFs) {
+            updateActiveCueText(v.textTracks[activeSubIndex]);
+          }
         }}
         onSeeked={() => {
           const v = videoRef.current;
-          if (!v || !mediaKey || isLive) return;
+          if (!v) return;
+          if (activeSubIndex >= 0 && !isNativeVideoFs) {
+            updateActiveCueText(v.textTracks[activeSubIndex]);
+          }
+          if (!mediaKey || isLive) return;
           latestTimeRef.current = v.currentTime;
           writeSavedProgress(mediaKey, v.currentTime, v.duration);
         }}
@@ -1079,9 +1271,44 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
             src={sub.url}
             srcLang={sub.lang}
             label={sub.label}
+            onLoad={() => syncTracksRef.current?.()}
           />
         ))}
       </video>
+
+      {/* Custom responsive wrapped subtitle overlay */}
+      {!isNativeVideoFs && activeSubIndex >= 0 && activeCueText && (
+        <div
+          aria-live="polite"
+          className={`pointer-events-none absolute inset-x-0 z-10 flex px-3 sm:px-6 md:px-10 transition-[bottom] duration-200 ${
+            subPrefs.align === "left"
+              ? "justify-start text-left"
+              : subPrefs.align === "right"
+              ? "justify-end text-right"
+              : "justify-center text-center"
+          }`}
+          style={{
+            bottom: `min(85%, max(${subPrefs.positionY}%, ${
+              showControls ? "4.5rem" : "0.75rem"
+            }))`,
+          }}
+        >
+          <span
+            className="inline-block max-w-[92%] sm:max-w-[82%] rounded-lg px-2.5 py-1 sm:px-3.5 sm:py-1.5 font-medium leading-snug whitespace-pre-line break-words [overflow-wrap:anywhere]"
+            style={{
+              fontSize: isFullscreen
+                ? SUBTITLE_FONT_SIZES_FULLSCREEN[subPrefs.size]
+                : SUBTITLE_FONT_SIZES_INLINE[subPrefs.size],
+              backgroundColor: `rgba(0, 0, 0, ${subPrefs.bgOpacity})`,
+              color: subPrefs.color,
+              textShadow:
+                "0 1px 3px rgba(0, 0, 0, 0.95), 0 0 8px rgba(0, 0, 0, 0.75)",
+            }}
+          >
+            {activeCueText}
+          </span>
+        </div>
+      )}
 
       <input
         ref={subFileInputRef}
