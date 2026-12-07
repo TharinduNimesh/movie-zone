@@ -93,6 +93,50 @@ function rewriteM3u8Playlist(body, baseUrl, extraHeaders) {
     })
         .join('\n');
 }
+function isStreamReachable(targetUrl, extraHeaders) {
+    return __awaiter(this, void 0, void 0, function () {
+        var hdrs, r, r2, _a;
+        return __generator(this, function (_b) {
+            switch (_b.label) {
+                case 0:
+                    _b.trys.push([0, 8, , 9]);
+                    hdrs = __assign(__assign({}, (extraHeaders || {})), { Range: 'bytes=0-1' });
+                    return [4 /*yield*/, fetch(targetUrl, {
+                            headers: hdrs,
+                            signal: AbortSignal.timeout(3500),
+                        })];
+                case 1:
+                    r = _b.sent();
+                    if (!r.body) return [3 /*break*/, 3];
+                    return [4 /*yield*/, r.body.cancel().catch(function () { })];
+                case 2:
+                    _b.sent();
+                    _b.label = 3;
+                case 3:
+                    if (r.status === 200 || r.status === 206)
+                        return [2 /*return*/, true];
+                    if (!(r.status === 403 && !hdrs['User-Agent'] && !hdrs['user-agent'])) return [3 /*break*/, 7];
+                    return [4 /*yield*/, fetch(targetUrl, {
+                            headers: __assign({ 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36', Accept: '*/*' }, hdrs),
+                            signal: AbortSignal.timeout(3500),
+                        })];
+                case 4:
+                    r2 = _b.sent();
+                    if (!r2.body) return [3 /*break*/, 6];
+                    return [4 /*yield*/, r2.body.cancel().catch(function () { })];
+                case 5:
+                    _b.sent();
+                    _b.label = 6;
+                case 6: return [2 /*return*/, r2.status === 200 || r2.status === 206];
+                case 7: return [2 /*return*/, false];
+                case 8:
+                    _a = _b.sent();
+                    return [2 /*return*/, false];
+                case 9: return [2 /*return*/];
+            }
+        });
+    });
+}
 function hlsProxyDevPlugin() {
     var DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
     var RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
@@ -149,18 +193,12 @@ function hlsProxyDevPlugin() {
                                 extraHeaders.Origin = origin_1;
                             }
                             headers = __assign({}, extraHeaders);
-                            if (!headers['User-Agent'] && !headers['user-agent']) {
-                                headers['User-Agent'] = DEFAULT_UA;
-                            }
-                            if (!headers['Accept'] && !headers['accept']) {
-                                headers['Accept'] = '*/*';
-                            }
                             if (req.headers.range)
                                 headers['Range'] = String(req.headers.range);
                             upstream = null;
                             lastError = void 0;
                             _loop_1 = function (attempt) {
-                                var controller, connectTimer, resp, err_2;
+                                var controller, connectTimer, resp, minimalHeaders, err_2;
                                 return __generator(this, function (_f) {
                                     switch (_f.label) {
                                         case 0:
@@ -171,47 +209,81 @@ function hlsProxyDevPlugin() {
                                             connectTimer = setTimeout(function () { return controller.abort(); }, 20000);
                                             _f.label = 1;
                                         case 1:
-                                            _f.trys.push([1, 7, 8, 9]);
+                                            _f.trys.push([1, 15, 16, 17]);
                                             return [4 /*yield*/, fetch(targetUrl, {
                                                     headers: headers,
                                                     signal: controller.signal,
                                                 })];
                                         case 2:
                                             resp = _f.sent();
-                                            if (!(RETRYABLE_STATUSES.has(resp.status) && attempt < 2 && !clientAborted)) return [3 /*break*/, 5];
+                                            if (!(resp.status === 403 && !headers['User-Agent'] && !headers['user-agent'])) return [3 /*break*/, 6];
                                             if (!resp.body) return [3 /*break*/, 4];
                                             return [4 /*yield*/, resp.body.cancel().catch(function () { })];
                                         case 3:
                                             _f.sent();
                                             _f.label = 4;
-                                        case 4:
-                                            lastError = new Error("HTTP ".concat(resp.status));
-                                            return [3 /*break*/, 6];
+                                        case 4: return [4 /*yield*/, fetch(targetUrl, {
+                                                headers: __assign({ 'User-Agent': DEFAULT_UA, Accept: '*/*' }, headers),
+                                                signal: controller.signal,
+                                            })];
                                         case 5:
+                                            resp = _f.sent();
+                                            return [3 /*break*/, 10];
+                                        case 6:
+                                            if (!(resp.status === 428)) return [3 /*break*/, 10];
+                                            if (!resp.body) return [3 /*break*/, 8];
+                                            return [4 /*yield*/, resp.body.cancel().catch(function () { })];
+                                        case 7:
+                                            _f.sent();
+                                            _f.label = 8;
+                                        case 8:
+                                            minimalHeaders = {};
+                                            if (headers['Range'])
+                                                minimalHeaders['Range'] = headers['Range'];
+                                            if (headers['Cookie'])
+                                                minimalHeaders['Cookie'] = headers['Cookie'];
+                                            return [4 /*yield*/, fetch(targetUrl, {
+                                                    headers: minimalHeaders,
+                                                    signal: controller.signal,
+                                                })];
+                                        case 9:
+                                            resp = _f.sent();
+                                            _f.label = 10;
+                                        case 10:
+                                            if (!(RETRYABLE_STATUSES.has(resp.status) && attempt < 2 && !clientAborted)) return [3 /*break*/, 13];
+                                            if (!resp.body) return [3 /*break*/, 12];
+                                            return [4 /*yield*/, resp.body.cancel().catch(function () { })];
+                                        case 11:
+                                            _f.sent();
+                                            _f.label = 12;
+                                        case 12:
+                                            lastError = new Error("HTTP ".concat(resp.status));
+                                            return [3 /*break*/, 14];
+                                        case 13:
                                             upstream = resp;
                                             return [2 /*return*/, "break"];
-                                        case 6: return [3 /*break*/, 9];
-                                        case 7:
+                                        case 14: return [3 /*break*/, 17];
+                                        case 15:
                                             err_2 = _f.sent();
                                             lastError = err_2;
                                             if (clientAborted)
                                                 return [2 /*return*/, { value: void 0 }];
-                                            return [3 /*break*/, 9];
-                                        case 8:
+                                            return [3 /*break*/, 17];
+                                        case 16:
                                             clearTimeout(connectTimer);
                                             if (activeController === controller) {
                                                 activeController = null;
                                             }
                                             return [7 /*endfinally*/];
-                                        case 9:
-                                            if (!(attempt < 2)) return [3 /*break*/, 11];
+                                        case 17:
+                                            if (!(attempt < 2)) return [3 /*break*/, 19];
                                             return [4 /*yield*/, new Promise(function (resolve) { return setTimeout(resolve, RETRY_DELAYS_MS[attempt]); })];
-                                        case 10:
+                                        case 18:
                                             _f.sent();
                                             if (clientAborted)
                                                 return [2 /*return*/, { value: void 0 }];
-                                            _f.label = 11;
-                                        case 11: return [2 /*return*/];
+                                            _f.label = 19;
+                                        case 19: return [2 /*return*/];
                                     }
                                 });
                             };
@@ -349,7 +421,7 @@ function mediaDevPlugin() {
         configureServer: function (server) {
             var _this = this;
             server.middlewares.use('/api/media', function (req, res) { return __awaiter(_this, void 0, void 0, function () {
-                var parsed, segments, type_1, mediaId_1, season_1, episode_1, title_1, year_1, sources_1, subtitles_1, r2Base, rel, hlsUrl, head, _a, apiUrls, apiKey_1, settled, _i, settled_1, r, _b, _c, s, _d, _e, sub, cacheKey, cached, pstreamTask, embedTask, _f, pstreamRes_1, embedRes_1, seenSubs_1, extractedList, _g, getFlixHQMovieStream, getFlixHQTvStream, getAnimeEpisodeStream, consumetRes, providerLabel_1, hdrs_1, seenSubs_2, _h, oldest, _j;
+                var parsed, segments, type_1, mediaId_1, season_1, episode_1, title_1, year_1, sources_1, subtitles_1, r2Base, rel, hlsUrl, head, _a, apiUrls, apiKey_1, settled, _i, settled_1, r, _b, _c, s, _d, _e, sub, cacheKey, cached, pstreamTask, embedTask, _f, pstreamRes_1, embedRes_1, seenSubs_1, extractedList, primaryItem, primaryHeaders, primaryOk, _g, getFlixHQMovieStream, getFlixHQTvStream, getAnimeEpisodeStream, consumetRes, providerLabel_1, hdrs_1, seenSubs_2, _h, oldest, _j;
                 var _this = this;
                 var _k, _l, _m;
                 return __generator(this, function (_o) {
@@ -358,7 +430,7 @@ function mediaDevPlugin() {
                             res.setHeader('Content-Type', 'application/json; charset=utf-8');
                             _o.label = 1;
                         case 1:
-                            _o.trys.push([1, 20, , 21]);
+                            _o.trys.push([1, 22, , 23]);
                             parsed = new URL(req.url || '', 'http://localhost');
                             segments = parsed.pathname.split('/').filter(Boolean);
                             type_1 = segments[0];
@@ -463,7 +535,7 @@ function mediaDevPlugin() {
                             }
                             _o.label = 7;
                         case 7:
-                            if (!(sources_1.length === 0)) return [3 /*break*/, 19];
+                            if (!(sources_1.length === 0)) return [3 /*break*/, 21];
                             cacheKey = "".concat(type_1, ":").concat(mediaId_1, ":").concat(season_1 !== null && season_1 !== void 0 ? season_1 : 0, ":").concat(episode_1 !== null && episode_1 !== void 0 ? episode_1 : 0);
                             cached = extractedCache.get(cacheKey);
                             if (cached && cached.expiresAt > Date.now()) {
@@ -546,10 +618,22 @@ function mediaDevPlugin() {
                                     });
                                 });
                             }
-                            if (embedRes_1 === null || embedRes_1 === void 0 ? void 0 : embedRes_1.url) {
-                                extractedList = Array.isArray(embedRes_1.sources) && embedRes_1.sources.length > 0
-                                    ? embedRes_1.sources
-                                    : [embedRes_1];
+                            if (!(embedRes_1 === null || embedRes_1 === void 0 ? void 0 : embedRes_1.url)) return [3 /*break*/, 10];
+                            extractedList = Array.isArray(embedRes_1.sources) && embedRes_1.sources.length > 0
+                                ? embedRes_1.sources
+                                : [embedRes_1];
+                            primaryItem = extractedList[0];
+                            primaryHeaders = __assign({}, (primaryItem.headers || {}));
+                            if (primaryItem.referer && !primaryHeaders.Referer && !primaryHeaders.referer) {
+                                primaryHeaders.Referer = primaryItem.referer;
+                            }
+                            if (primaryItem.origin && !primaryHeaders.Origin && !primaryHeaders.origin) {
+                                primaryHeaders.Origin = primaryItem.origin;
+                            }
+                            return [4 /*yield*/, isStreamReachable(primaryItem.url, primaryHeaders)];
+                        case 9:
+                            primaryOk = _o.sent();
+                            if (primaryOk) {
                                 extractedList.forEach(function (item, idx) {
                                     var format = item.type === 'mp4' || /\.mp4(\?|$)/i.test(item.url) ? 'mp4' : 'hls';
                                     var quality = item.quality || 'Auto';
@@ -574,31 +658,33 @@ function mediaDevPlugin() {
                                     });
                                 });
                             }
-                            if (!(sources_1.length === 0 && title_1)) return [3 /*break*/, 18];
-                            _o.label = 9;
-                        case 9:
-                            _o.trys.push([9, 17, , 18]);
-                            return [4 /*yield*/, import('./providers/consumet.js')];
+                            _o.label = 10;
                         case 10:
+                            if (!(sources_1.length === 0 && title_1)) return [3 /*break*/, 20];
+                            _o.label = 11;
+                        case 11:
+                            _o.trys.push([11, 19, , 20]);
+                            return [4 /*yield*/, import('./providers/consumet.js')];
+                        case 12:
                             _g = (_o.sent()), getFlixHQMovieStream = _g.getFlixHQMovieStream, getFlixHQTvStream = _g.getFlixHQTvStream, getAnimeEpisodeStream = _g.getAnimeEpisodeStream;
                             consumetRes = null;
                             providerLabel_1 = 'FlixHQ';
-                            if (!(type_1 === 'tv')) return [3 /*break*/, 14];
+                            if (!(type_1 === 'tv')) return [3 /*break*/, 16];
                             return [4 /*yield*/, getFlixHQTvStream(title_1, Number(season_1 || 1), Number(episode_1 || 1)).catch(function () { return null; })];
-                        case 11:
+                        case 13:
                             consumetRes = _o.sent();
-                            if (!!((_l = consumetRes === null || consumetRes === void 0 ? void 0 : consumetRes.sources) === null || _l === void 0 ? void 0 : _l.length)) return [3 /*break*/, 13];
+                            if (!!((_l = consumetRes === null || consumetRes === void 0 ? void 0 : consumetRes.sources) === null || _l === void 0 ? void 0 : _l.length)) return [3 /*break*/, 15];
                             providerLabel_1 = 'HiAnime';
                             return [4 /*yield*/, getAnimeEpisodeStream(title_1, Number(episode_1 || 1)).catch(function () { return null; })];
-                        case 12:
+                        case 14:
                             consumetRes = _o.sent();
-                            _o.label = 13;
-                        case 13: return [3 /*break*/, 16];
-                        case 14: return [4 /*yield*/, getFlixHQMovieStream(title_1).catch(function () { return null; })];
-                        case 15:
+                            _o.label = 15;
+                        case 15: return [3 /*break*/, 18];
+                        case 16: return [4 /*yield*/, getFlixHQMovieStream(title_1).catch(function () { return null; })];
+                        case 17:
                             consumetRes = _o.sent();
-                            _o.label = 16;
-                        case 16:
+                            _o.label = 18;
+                        case 18:
                             if ((_m = consumetRes === null || consumetRes === void 0 ? void 0 : consumetRes.sources) === null || _m === void 0 ? void 0 : _m.length) {
                                 hdrs_1 = consumetRes.headers || {};
                                 consumetRes.sources.forEach(function (s, idx) {
@@ -627,11 +713,11 @@ function mediaDevPlugin() {
                                     });
                                 });
                             }
-                            return [3 /*break*/, 18];
-                        case 17:
+                            return [3 /*break*/, 20];
+                        case 19:
                             _h = _o.sent();
-                            return [3 /*break*/, 18];
-                        case 18:
+                            return [3 /*break*/, 20];
+                        case 20:
                             if (sources_1.length > 0) {
                                 if (extractedCache.size >= 30) {
                                     oldest = extractedCache.keys().next().value;
@@ -644,15 +730,15 @@ function mediaDevPlugin() {
                                     expiresAt: Date.now() + 5 * 60 * 1000,
                                 });
                             }
-                            _o.label = 19;
-                        case 19:
+                            _o.label = 21;
+                        case 21:
                             res.end(JSON.stringify({ sources: sources_1, subtitles: subtitles_1 }));
-                            return [3 /*break*/, 21];
-                        case 20:
+                            return [3 /*break*/, 23];
+                        case 22:
                             _j = _o.sent();
                             res.end(JSON.stringify({ sources: [], subtitles: [] }));
-                            return [3 /*break*/, 21];
-                        case 21: return [2 /*return*/];
+                            return [3 /*break*/, 23];
+                        case 23: return [2 /*return*/];
                     }
                 });
             }); });

@@ -46,6 +46,38 @@ function rewriteM3u8Playlist(
     .join('\n');
 }
 
+async function isStreamReachable(
+  targetUrl: string,
+  extraHeaders?: Record<string, string>
+): Promise<boolean> {
+  try {
+    const hdrs: Record<string, string> = { ...(extraHeaders || {}), Range: 'bytes=0-1' };
+    const r = await fetch(targetUrl, {
+      headers: hdrs,
+      signal: AbortSignal.timeout(3500),
+    });
+    if (r.body) await r.body.cancel().catch(() => {});
+    if (r.status === 200 || r.status === 206) return true;
+    // Some CDNs require a browser User-Agent
+    if (r.status === 403 && !hdrs['User-Agent'] && !hdrs['user-agent']) {
+      const r2 = await fetch(targetUrl, {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: '*/*',
+          ...hdrs,
+        },
+        signal: AbortSignal.timeout(3500),
+      });
+      if (r2.body) await r2.body.cancel().catch(() => {});
+      return r2.status === 200 || r2.status === 206;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function hlsProxyDevPlugin(): Plugin {
   const DEFAULT_UA =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -100,12 +132,6 @@ function hlsProxyDevPlugin(): Plugin {
           }
 
           const headers: Record<string, string> = { ...extraHeaders };
-          if (!headers['User-Agent'] && !headers['user-agent']) {
-            headers['User-Agent'] = DEFAULT_UA;
-          }
-          if (!headers['Accept'] && !headers['accept']) {
-            headers['Accept'] = '*/*';
-          }
           if (req.headers.range) headers['Range'] = String(req.headers.range);
 
           let upstream: Response | null = null;
@@ -119,10 +145,32 @@ function hlsProxyDevPlugin(): Plugin {
             const connectTimer = setTimeout(() => controller.abort(), 20000);
 
             try {
-              const resp = await fetch(targetUrl, {
+              let resp = await fetch(targetUrl, {
                 headers,
                 signal: controller.signal,
               });
+              // Some CDNs (e.g. bcdn.hakunaymatata.com) return 428 if User-Agent/Referer is sent;
+              // others return 403 if User-Agent is missing. Retry once with the opposite header set.
+              if (resp.status === 403 && !headers['User-Agent'] && !headers['user-agent']) {
+                if (resp.body) await resp.body.cancel().catch(() => {});
+                resp = await fetch(targetUrl, {
+                  headers: {
+                    'User-Agent': DEFAULT_UA,
+                    Accept: '*/*',
+                    ...headers,
+                  },
+                  signal: controller.signal,
+                });
+              } else if (resp.status === 428) {
+                if (resp.body) await resp.body.cancel().catch(() => {});
+                const minimalHeaders: Record<string, string> = {};
+                if (headers['Range']) minimalHeaders['Range'] = headers['Range'];
+                if (headers['Cookie']) minimalHeaders['Cookie'] = headers['Cookie'];
+                resp = await fetch(targetUrl, {
+                  headers: minimalHeaders,
+                  signal: controller.signal,
+                });
+              }
               if (RETRYABLE_STATUSES.has(resp.status) && attempt < 2 && !clientAborted) {
                 if (resp.body) await resp.body.cancel().catch(() => {});
                 lastError = new Error(`HTTP ${resp.status}`);
@@ -479,30 +527,45 @@ function mediaDevPlugin(): Plugin {
                   ? embedRes.sources
                   : [embedRes];
 
-              extractedList.forEach((item, idx) => {
-                const format: 'hls' | 'mp4' =
-                  item.type === 'mp4' || /\.mp4(\?|$)/i.test(item.url) ? 'mp4' : 'hls';
-                const quality = item.quality || 'Auto';
-                sources.push({
-                  id: `embed-vidlink-${idx + 1}`,
-                  provider: 'direct-2',
-                  label: `Direct 2 (${quality})`,
-                  url: buildHlsProxyUrl(item.url, item.referer, item.origin, item.headers),
-                  format,
-                  quality,
-                });
-              });
+              // Verify primary embed stream is actually reachable (filters dead 403/428 CDNs like bcdn4)
+              const primaryItem = extractedList[0];
+              const primaryHeaders: Record<string, string> = {
+                ...(primaryItem.headers || {}),
+              };
+              if (primaryItem.referer && !primaryHeaders.Referer && !primaryHeaders.referer) {
+                primaryHeaders.Referer = primaryItem.referer;
+              }
+              if (primaryItem.origin && !primaryHeaders.Origin && !primaryHeaders.origin) {
+                primaryHeaders.Origin = primaryItem.origin;
+              }
+              const primaryOk = await isStreamReachable(primaryItem.url, primaryHeaders);
 
-              embedRes.subtitles.forEach((sub, idx) => {
-                const lbl = sub.label || `Subtitle ${idx + 1}`;
-                if (!sub.url || seenSubs.has(lbl)) return;
-                seenSubs.add(lbl);
-                subtitles.push({
-                  lang: sub.lang || `sub-${idx + 1}`,
-                  label: lbl,
-                  url: buildHlsProxyUrl(sub.url, embedRes.referer, embedRes.origin),
+              if (primaryOk) {
+                extractedList.forEach((item, idx) => {
+                  const format: 'hls' | 'mp4' =
+                    item.type === 'mp4' || /\.mp4(\?|$)/i.test(item.url) ? 'mp4' : 'hls';
+                  const quality = item.quality || 'Auto';
+                  sources.push({
+                    id: `embed-vidlink-${idx + 1}`,
+                    provider: 'direct-2',
+                    label: `Direct 2 (${quality})`,
+                    url: buildHlsProxyUrl(item.url, item.referer, item.origin, item.headers),
+                    format,
+                    quality,
+                  });
                 });
-              });
+
+                embedRes.subtitles.forEach((sub, idx) => {
+                  const lbl = sub.label || `Subtitle ${idx + 1}`;
+                  if (!sub.url || seenSubs.has(lbl)) return;
+                  seenSubs.add(lbl);
+                  subtitles.push({
+                    lang: sub.lang || `sub-${idx + 1}`,
+                    label: lbl,
+                    url: buildHlsProxyUrl(sub.url, embedRes.referer, embedRes.origin),
+                  });
+                });
+              }
             }
 
             if (sources.length === 0 && title) {
