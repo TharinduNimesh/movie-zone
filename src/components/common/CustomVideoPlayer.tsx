@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Captions,
+  Check,
+  ChevronLeft,
   FastForward,
   Languages,
   Loader2,
@@ -20,6 +22,7 @@ import type Hls from "hls.js";
 import type { SubtitleTrack } from "../../utils/streamAggregator";
 import {
   AUTO_TRANSLATE_LANGUAGES,
+  type TranslateEngine,
   translateSubtitleTrack,
 } from "../../utils/subtitleTranslator";
 
@@ -341,11 +344,15 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     const langObj =
       AUTO_TRANSLATE_LANGUAGES.find((l) => l.code === translateLang) ||
       AUTO_TRANSLATE_LANGUAGES[0];
-    const targetLabel = `${langObj.label.split(" (")[0]} (Auto)`;
+    const baseName = langObj.label.split(" (")[0];
+    const aiLabel = `${baseName} (AI)`;
+    const autoLabel = `${baseName} (Auto)`;
 
     // If this language was already translated for this video, select it immediately
     const existingIdx = allSubtitles.findIndex(
-      (s) => s.lang === langObj.code && s.label === targetLabel
+      (s) =>
+        s.lang === langObj.code &&
+        (s.label === aiLabel || s.label === autoLabel)
     );
     if (existingIdx >= 0) {
       setActiveSubIndex(existingIdx);
@@ -372,11 +379,15 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     setTranslateError(null);
 
     try {
+      const engineState: { value: TranslateEngine } = { value: "standard" };
       const vttText = await translateSubtitleTrack(
         sourceTrack.url,
         langObj.code,
         (pct) => setTranslateProgress(pct),
-        controller.signal
+        controller.signal,
+        (engine) => {
+          engineState.value = engine;
+        }
       );
       if (controller.signal.aborted) return;
 
@@ -385,6 +396,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       );
       uploadedUrlsRef.current.push(blobUrl);
 
+      const targetLabel = engineState.value === "ai" ? aiLabel : autoLabel;
       const nextIndex = subtitles.length + uploadedSubtitles.length;
       setUploadedSubtitles((prev) => [
         ...prev,
@@ -433,6 +445,11 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const [openMenu, setOpenMenu] = useState<"quality" | "speed" | "subs" | null>(
     null
   );
+  const [subMenuView, setSubMenuView] = useState<"tracks" | "customize">(
+    "tracks"
+  );
+  const openMenuRef = useRef(openMenu);
+  openMenuRef.current = openMenu;
 
   const hasExternalQualities =
     qualitySources.length > 1 && Boolean(onSelectQualitySource);
@@ -485,18 +502,33 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     });
   };
 
+  const resetSubPrefs = () => {
+    updateSubPrefs({ ...DEFAULT_SUBTITLE_PREFS });
+    setSubSyncOffset(0);
+  };
+
   const bumpControls = useCallback(() => {
     setShowControls(true);
     if (hideTimerRef.current !== null) {
       window.clearTimeout(hideTimerRef.current);
     }
     hideTimerRef.current = window.setTimeout(() => {
-      if (videoRef.current && !videoRef.current.paused) {
+      if (
+        videoRef.current &&
+        !videoRef.current.paused &&
+        !openMenuRef.current
+      ) {
         setShowControls(false);
         setOpenMenu(null);
       }
     }, 2800);
   }, []);
+
+  useEffect(() => {
+    if (openMenu === null && videoRef.current && !videoRef.current.paused) {
+      bumpControls();
+    }
+  }, [openMenu, bumpControls]);
 
   // Persist playback progress on unmount, tab close, refresh, or page backgrounding
   useEffect(() => {
@@ -1000,6 +1032,11 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   );
 
   const handleVideoClick = useCallback(() => {
+    if (openMenuRef.current !== null) {
+      setOpenMenu(null);
+      bumpControls();
+      return;
+    }
     if (clickTimerRef.current !== null) {
       window.clearTimeout(clickTimerRef.current);
     }
@@ -1007,7 +1044,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       clickTimerRef.current = null;
       togglePlay();
     }, 200);
-  }, [togglePlay]);
+  }, [togglePlay, bumpControls]);
 
   const toggleFullscreen = useCallback(() => {
     const el = containerRef.current as FullscreenElementWithWebkit | null;
@@ -1173,7 +1210,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       ref={containerRef}
       onMouseMove={bumpControls}
       onMouseLeave={() => {
-        if (isPlaying) {
+        if (isPlaying && !openMenu) {
           setShowControls(false);
           setOpenMenu(null);
         }
@@ -1556,110 +1593,134 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           {/* Right Controls: Subtitles + Upload + Style, Speed, Quality, Fullscreen */}
           <div className="relative flex items-center gap-0.5 sm:gap-1 shrink-0">
             {!isLive && (
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setOpenMenu((m) => (m === "subs" ? null : "subs"))
-                  }
-                  aria-label="Subtitles & appearance"
-                  title="Subtitles"
-                  className={`flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full active:scale-95 transition-all ${
-                    activeSubIndex >= 0
-                      ? "bg-white/20 text-white"
-                      : "hover:bg-white/15 text-white/80"
-                  }`}
-                >
-                  <Captions className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-                </button>
-                {openMenu === "subs" && (
-                  <div className={`${GLASS_MENU_CLASS} w-52 sm:w-56 p-2 space-y-2`}>
-                    <div className="space-y-0.5 max-h-48 overflow-y-auto pr-0.5">
-                      <div className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
+              <button
+                type="button"
+                onClick={() => {
+                  setSubMenuView("tracks");
+                  setOpenMenu((m) => (m === "subs" ? null : "subs"));
+                }}
+                aria-label="Subtitles & appearance"
+                title="Subtitles"
+                className={`flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full active:scale-95 transition-all ${
+                  openMenu === "subs" || activeSubIndex >= 0
+                    ? "bg-white/20 text-white"
+                    : "hover:bg-white/15 text-white/80"
+                }`}
+              >
+                <Captions className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              </button>
+            )}
+
+            {!isLive && openMenu === "subs" && (
+              <div className="absolute right-0 bottom-full mb-1.5 sm:mb-2.5 w-[min(17.5rem,calc(100vw-2rem))] sm:w-72 max-h-[min(18rem,calc(100dvh-6rem))] sm:max-h-[min(24rem,calc(100dvh-6.5rem))] flex flex-col overflow-hidden rounded-2xl bg-[#0e0e15]/88 backdrop-blur-2xl border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_24px_56px_-12px_rgba(0,0,0,0.92)]">
+                {subMenuView === "tracks" ? (
+                  <>
+                    {/* Tracks Header with Gear Icon to open Customize */}
+                    <div className="flex items-center justify-between px-3 py-2 border-b border-white/10 shrink-0">
+                      <span className="text-xs font-semibold text-white">
                         Subtitles
-                      </div>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSubMenuView("customize")}
+                        aria-label="Customize subtitles"
+                        title="Customize subtitles"
+                        className="inline-flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/20 px-2.5 py-1 text-[11px] font-medium text-white/90 transition-colors"
+                      >
+                        <Settings className="h-3.5 w-3.5" />
+                        <span>Customize</span>
+                      </button>
+                    </div>
+
+                    {/* Track List */}
+                    <div className="flex-1 overflow-y-auto overscroll-contain p-2 space-y-1">
                       <button
                         type="button"
                         onClick={() => setActiveSubIndex(-1)}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs transition-all ${
+                        className={`w-full flex items-center justify-between gap-2 text-left px-2.5 py-1.5 rounded-xl text-xs transition-all ${
                           activeSubIndex === -1
                             ? GLASS_ITEM_ACTIVE
                             : GLASS_ITEM_IDLE
                         }`}
                       >
-                        Off
+                        <span>Off</span>
+                        {activeSubIndex === -1 && (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-white" />
+                        )}
                       </button>
                       {allSubtitles.map((sub, i) => (
                         <button
                           key={`${sub.url}-${i}`}
                           type="button"
                           onClick={() => setActiveSubIndex(i)}
-                          className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs truncate transition-all ${
+                          className={`w-full flex items-center justify-between gap-2 text-left px-2.5 py-1.5 rounded-xl text-xs transition-all ${
                             activeSubIndex === i
                               ? GLASS_ITEM_ACTIVE
                               : GLASS_ITEM_IDLE
                           }`}
                         >
-                          {sub.label}
+                          <span className="truncate">{sub.label}</span>
+                          {activeSubIndex === i && (
+                            <Check className="h-3.5 w-3.5 shrink-0 text-white" />
+                          )}
                         </button>
                       ))}
                     </div>
 
-                    <div className="border-t border-white/10 pt-2 space-y-1.5">
+                    {/* Footer: Auto-Translate & Upload */}
+                    <div className="border-t border-white/10 p-2 space-y-1.5 shrink-0 bg-white/[0.02]">
                       {allSubtitles.length > 0 && (
-                        <div className="space-y-1.5">
-                          <div className="flex items-center gap-1.5">
-                            <select
-                              aria-label="Translate subtitle language"
-                              value={translateLang}
-                              disabled={isTranslating}
-                              onChange={(e) => {
-                                const next = e.target.value;
-                                setTranslateLang(next);
-                                try {
-                                  window.localStorage.setItem(
-                                    "mz:sub_translate_lang",
-                                    next
-                                  );
-                                } catch {
-                                  // Ignore storage errors
-                                }
-                              }}
-                              className="min-w-0 flex-1 rounded-xl bg-[#161620] border border-white/[0.14] px-2 py-1 text-[11px] text-white focus:outline-none focus:border-white/30"
-                            >
-                              {AUTO_TRANSLATE_LANGUAGES.map((l) => (
-                                <option
-                                  key={l.code}
-                                  value={l.code}
-                                  className="bg-[#12121a] text-white"
-                                >
-                                  {l.label}
-                                </option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              disabled={isTranslating}
-                              onClick={handleTranslateSubtitle}
-                              className={`shrink-0 flex items-center justify-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-semibold transition-all ${
-                                isTranslating
-                                  ? "bg-white/[0.14] border-white/20 text-white cursor-wait"
-                                  : "bg-white/[0.14] hover:bg-white/[0.22] border-white/[0.2] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]"
-                              }`}
-                            >
-                              {isTranslating ? (
-                                <>
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                  <span>{translateProgress}%</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Languages className="h-3 w-3" />
-                                  <span>Auto</span>
-                                </>
-                              )}
-                            </button>
-                          </div>
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            aria-label="Translate subtitle language"
+                            value={translateLang}
+                            disabled={isTranslating}
+                            onChange={(e) => {
+                              const next = e.target.value;
+                              setTranslateLang(next);
+                              try {
+                                window.localStorage.setItem(
+                                  "mz:sub_translate_lang",
+                                  next
+                                );
+                              } catch {
+                                // Ignore storage errors
+                              }
+                            }}
+                            className="min-w-0 flex-1 rounded-xl bg-[#161620] border border-white/[0.14] px-2 py-1 text-[11px] text-white focus:outline-none focus:border-white/30"
+                          >
+                            {AUTO_TRANSLATE_LANGUAGES.map((l) => (
+                              <option
+                                key={l.code}
+                                value={l.code}
+                                className="bg-[#12121a] text-white"
+                              >
+                                {l.label}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={isTranslating}
+                            onClick={handleTranslateSubtitle}
+                            className={`shrink-0 flex items-center justify-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-semibold transition-all ${
+                              isTranslating
+                                ? "bg-white/[0.14] border-white/20 text-white cursor-wait"
+                                : "bg-white/[0.14] hover:bg-white/[0.22] border-white/[0.2] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]"
+                            }`}
+                          >
+                            {isTranslating ? (
+                              <>
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                                <span>{translateProgress}%</span>
+                              </>
+                            ) : (
+                              <>
+                                <Languages className="h-3 w-3" />
+                                <span>Auto</span>
+                              </>
+                            )}
+                          </button>
                         </div>
                       )}
 
@@ -1678,10 +1739,86 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                         <span>Upload .srt / .vtt</span>
                       </button>
                     </div>
+                  </>
+                ) : (
+                  <>
+                    {/* Customize Header with Back & Reset */}
+                    <div className="flex items-center justify-between px-2.5 py-2 border-b border-white/10 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setSubMenuView("tracks")}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-white hover:text-white/80 transition-colors"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                        <span>Subtitles</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={resetSubPrefs}
+                        className="text-[11px] text-neutral-400 hover:text-white px-2 py-0.5 rounded-full hover:bg-white/10 transition-colors"
+                      >
+                        Reset
+                      </button>
+                    </div>
 
-                    <div className="border-t border-white/10 pt-2 space-y-2 px-1">
-                      {/* Color Swatches */}
-                      <div className="flex items-center justify-between text-[10px] text-neutral-400">
+                    {/* Customize Controls + Live Mini Preview */}
+                    <div className="flex-1 overflow-y-auto overscroll-contain p-2.5 space-y-3">
+                      <div
+                        className={`rounded-xl bg-black/75 border border-white/10 px-2.5 py-2 min-h-[42px] flex items-center ${
+                          subPrefs.align === "left"
+                            ? "justify-start text-left"
+                            : subPrefs.align === "right"
+                            ? "justify-end text-right"
+                            : "justify-center text-center"
+                        }`}
+                      >
+                        <span
+                          className="inline-block rounded-md px-2 py-0.5 font-medium leading-snug"
+                          style={{
+                            fontSize:
+                              subPrefs.size === "sm"
+                                ? "11px"
+                                : subPrefs.size === "lg"
+                                ? "15px"
+                                : "13px",
+                            backgroundColor: `rgba(0, 0, 0, ${subPrefs.bgOpacity})`,
+                            color: subPrefs.color,
+                            textShadow: "0 1px 2px rgba(0,0,0,0.9)",
+                          }}
+                        >
+                          Sample subtitle
+                        </span>
+                      </div>
+
+                      {/* Size */}
+                      <div className="flex items-center justify-between text-[11px] text-neutral-400">
+                        <span>Size</span>
+                        <div className="flex gap-1">
+                          {(
+                            [
+                              { v: "sm", label: "Small" },
+                              { v: "md", label: "Medium" },
+                              { v: "lg", label: "Large" },
+                            ] as const
+                          ).map((sz) => (
+                            <button
+                              key={sz.v}
+                              type="button"
+                              onClick={() => updateSubPrefs({ size: sz.v })}
+                              className={`px-2 py-0.5 rounded-full transition-all ${
+                                subPrefs.size === sz.v
+                                  ? "bg-white text-neutral-950 font-bold"
+                                  : "bg-white/10 text-neutral-300 hover:bg-white/15"
+                              }`}
+                            >
+                              {sz.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Color */}
+                      <div className="flex items-center justify-between text-[11px] text-neutral-400">
                         <span>Color</span>
                         <div className="flex items-center gap-1.5">
                           {SUBTITLE_COLORS.map((c) => (
@@ -1702,35 +1839,44 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                         </div>
                       </div>
 
-                      {/* Vertical Position (Up / Down) */}
-                      <div className="flex items-center justify-between gap-2 text-[10px] text-neutral-400">
-                        <span className="shrink-0">Pos</span>
-                        <input
-                          type="range"
-                          min={0}
-                          max={75}
-                          step={5}
-                          value={subPrefs.positionY}
-                          onChange={(e) =>
-                            updateSubPrefs({ positionY: Number(e.target.value) })
-                          }
-                          aria-label="Subtitle vertical position"
-                          className="w-24 accent-white cursor-pointer"
-                        />
-                        <span className="w-7 text-right tabular-nums text-neutral-300">
-                          {subPrefs.positionY}%
-                        </span>
+                      {/* Background */}
+                      <div className="flex items-center justify-between text-[11px] text-neutral-400">
+                        <span>Background</span>
+                        <div className="flex gap-1">
+                          {(
+                            [
+                              { v: "0", label: "None" },
+                              { v: "0.5", label: "50%" },
+                              { v: "0.85", label: "85%" },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.v}
+                              type="button"
+                              onClick={() =>
+                                updateSubPrefs({ bgOpacity: opt.v })
+                              }
+                              className={`px-2 py-0.5 rounded-full transition-all ${
+                                subPrefs.bgOpacity === opt.v
+                                  ? "bg-white text-neutral-950 font-bold"
+                                  : "bg-white/10 text-neutral-300 hover:bg-white/15"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
                       </div>
 
-                      {/* Horizontal Align (Left / Center / Right) */}
-                      <div className="flex items-center justify-between text-[10px] text-neutral-400">
+                      {/* Align */}
+                      <div className="flex items-center justify-between text-[11px] text-neutral-400">
                         <span>Align</span>
                         <div className="flex gap-1">
                           {(
                             [
-                              { v: "left", label: "L" },
-                              { v: "center", label: "C" },
-                              { v: "right", label: "R" },
+                              { v: "left", label: "Left" },
+                              { v: "center", label: "Center" },
+                              { v: "right", label: "Right" },
                             ] as const
                           ).map((opt) => (
                             <button
@@ -1749,8 +1895,30 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                         </div>
                       </div>
 
-                      {/* Sync Offset (-0.5s / +0.5s / Reset) */}
-                      <div className="flex items-center justify-between text-[10px] text-neutral-400">
+                      {/* Position */}
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-neutral-400">
+                        <span className="shrink-0">Position</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={75}
+                          step={5}
+                          value={subPrefs.positionY}
+                          onChange={(e) =>
+                            updateSubPrefs({
+                              positionY: Number(e.target.value),
+                            })
+                          }
+                          aria-label="Subtitle vertical position"
+                          className="w-24 accent-white cursor-pointer"
+                        />
+                        <span className="w-8 text-right tabular-nums text-neutral-300">
+                          {subPrefs.positionY}%
+                        </span>
+                      </div>
+
+                      {/* Sync */}
+                      <div className="flex items-center justify-between text-[11px] text-neutral-400">
                         <span>Sync</span>
                         <div className="flex items-center gap-1">
                           <button
@@ -1760,7 +1928,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                 Math.round((s - 0.5) * 10) / 10
                               )
                             }
-                            className="px-1.5 py-0.5 rounded-full bg-white/10 text-neutral-200 hover:bg-white/20"
+                            className="px-2 py-0.5 rounded-full bg-white/10 text-neutral-200 hover:bg-white/20"
                           >
                             -0.5s
                           </button>
@@ -1768,7 +1936,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                             type="button"
                             onClick={() => setSubSyncOffset(0)}
                             title="Reset sync offset"
-                            className="min-w-[38px] text-center px-1 py-0.5 rounded-full bg-white/[0.06] text-white tabular-nums hover:bg-white/15"
+                            className="min-w-[42px] text-center px-1.5 py-0.5 rounded-full bg-white/[0.06] text-white tabular-nums hover:bg-white/15"
                           >
                             {subSyncOffset > 0
                               ? `+${subSyncOffset.toFixed(1)}s`
@@ -1781,62 +1949,14 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                 Math.round((s + 0.5) * 10) / 10
                               )
                             }
-                            className="px-1.5 py-0.5 rounded-full bg-white/10 text-neutral-200 hover:bg-white/20"
+                            className="px-2 py-0.5 rounded-full bg-white/10 text-neutral-200 hover:bg-white/20"
                           >
                             +0.5s
                           </button>
                         </div>
                       </div>
-
-                      <div className="flex items-center justify-between text-[10px] text-neutral-400">
-                        <span>Size</span>
-                        <div className="flex gap-1">
-                          {(["sm", "md", "lg"] as const).map((sz) => (
-                            <button
-                              key={sz}
-                              type="button"
-                              onClick={() => updateSubPrefs({ size: sz })}
-                              className={`px-2 py-0.5 rounded-full uppercase transition-all ${
-                                subPrefs.size === sz
-                                  ? "bg-white text-neutral-950 font-bold"
-                                  : "bg-white/10 text-neutral-300 hover:bg-white/15"
-                              }`}
-                            >
-                              {sz}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between text-[10px] text-neutral-400">
-                        <span>Bg</span>
-                        <div className="flex gap-1">
-                          {(
-                            [
-                              { v: "0", label: "0%" },
-                              { v: "0.5", label: "50%" },
-                              { v: "0.85", label: "85%" },
-                            ] as const
-                          ).map((opt) => (
-                            <button
-                              key={opt.v}
-                              type="button"
-                              onClick={() =>
-                                updateSubPrefs({ bgOpacity: opt.v })
-                              }
-                              className={`px-1.5 py-0.5 rounded-full transition-all ${
-                                subPrefs.bgOpacity === opt.v
-                                  ? "bg-white text-neutral-950 font-bold"
-                                  : "bg-white/10 text-neutral-300 hover:bg-white/15"
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
                     </div>
-                  </div>
+                  </>
                 )}
               </div>
             )}

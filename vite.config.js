@@ -45,6 +45,13 @@ var __generator = (this && this.__generator) || function (thisArg, body) {
         if (op[0] & 5) throw op[1]; return { value: op[0] ? op[1] : void 0, done: true };
     }
 };
+var __asyncValues = (this && this.__asyncValues) || function (o) {
+    if (!Symbol.asyncIterator) throw new TypeError("Symbol.asyncIterator is not defined.");
+    var m = o[Symbol.asyncIterator], i;
+    return m ? m.call(o) : (o = typeof __values === "function" ? __values(o) : o[Symbol.iterator](), i = {}, verb("next"), verb("throw"), verb("return"), i[Symbol.asyncIterator] = function () { return this; }, i);
+    function verb(n) { i[n] = o[n] && function (v) { return new Promise(function (resolve, reject) { v = o[n](v), settle(resolve, reject, v.done, v.value); }); }; }
+    function settle(resolve, reject, d, v) { Promise.resolve(v).then(function(v) { resolve({ value: v, done: d }); }, reject); }
+};
 var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
     if (pack || arguments.length === 2) for (var i = 0, l = from.length, ar; i < l; i++) {
         if (ar || !(i in from)) {
@@ -54,7 +61,7 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
     }
     return to.concat(ar || Array.prototype.slice.call(from));
 };
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import { Readable } from 'node:stream';
@@ -1024,8 +1031,285 @@ var ytsProxyEntries = Object.fromEntries(Object.entries(ytsMirrors)
         },
     ];
 }));
+function translateSubDevPlugin() {
+    var buildSystemInstruction = function (targetLang, targetLangName) {
+        var langLabel = targetLangName ? "".concat(targetLangName, " (").concat(targetLang, ")") : targetLang;
+        var sinhalaRule = targetLang.toLowerCase() === 'si'
+            ? "\n- Because the target is Sinhala (si), you MUST write natural everyday spoken Sri Lankan Sinhala (\u0D9A\u0DAE\u0DB1 \u0DC3\u0DD2\u0D82\u0DC4\u0DBD) used in real conversation and modern movie subtitles \u2014 NEVER stiff/textbook written Sinhala.\n  - Prefer natural spoken forms like: \u0D94\u0DBA\u0DCF / \u0DB8\u0DDA\u0D9A / \u0D92\u0D9A / \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1 \u0DB6\u0DD1 / \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1\u0DDA \u0DB1\u0DD1 / \u0D9A\u0DDC\u0DC4\u0DDC\u0DB8\u0DAF? / \u0DB8\u0DDC\u0D9A\u0D9A\u0DCA\u0DAF? / \u0DB8\u0DDC\u0D9A\u0DAF \u0DC0\u0DD4\u0DAB\u0DDA? / \u0DAF\u0DB1\u0DCA\u0DB1\u0DC0\u0DCF / \u0DAF\u0DB1\u0DCA\u0DB1\u0DDA \u0DB1\u0DD1 / \u0D89\u0DB1\u0DCA\u0DB1\u0DC0\u0DCF / \u0D9C\u0DD2\u0DBA\u0DCF / \u0D86\u0DC0\u0DCF.\n  - Use natural \"\u0D94\u0DBA\u0DCF / \u0D94\u0DBA\u0DCF\u0DA7\" for everyday conversation, and only use harsh/casual \"\u0D8B\u0DB9 / \u0DAD\u0DB8\u0DD4\u0DC3\u0DDA\" when the character's tone is genuinely angry or rough.\n  - Avoid formal literary/bookish forms like: \u0D94\u0DB6 / \u0D9A\u0DC5 \u0DB1\u0DDC\u0DC4\u0DD0\u0D9A / \u0DB1\u0DDC\u0DB8\u0DD0\u0DAD / \u0D9A\u0DD9\u0DC3\u0DDA\u0DAF? / \u0D9A\u0DD4\u0DB8\u0D9A\u0DCA\u0DAF? / \u0DC3\u0DD2\u0DAF\u0DD4 \u0DC0\u0DD6\u0DBA\u0DDA\u0DAF? / \u0DC3\u0DD2\u0DA7\u0DD2\u0DBA\u0DD2 / \u0DB4\u0DD0\u0DC0\u0DC3\u0DD3\u0DBA / \u0D9C\u0DD2\u0DBA\u0DDA\u0DBA."
+            : '';
+        return "You are an expert movie and TV subtitle localizer translating sequential dialogue cues into ".concat(langLabel, ".\n\nRules:\n- Read all lines together as one continuous scene so you understand speaker tone, gender/relationship context, and sentences split across adjacent cues.\n- Return a JSON object with a \"translations\" array of strings whose length and index order MUST match the input array 1-to-1 (never merge, drop, or reorder indices).\n- If one sentence spans 2 or 3 consecutive cues, translate the full sentence mentally for natural word order, then split the translated wording cleanly across those exact cue positions so each cue aligns with its timing.\n- Use natural, conversational everyday spoken dialogue \u2014 never stiff, literal, or textbook phrasing. Translate idioms, slang, and exclamations by meaning and emotion.\n- Keep cues concise and easy to read on screen, and preserve leading \"- \" speaker dashes for two-speaker dialogue cues.\n- Preserve short sound tags like [sighs] or \u266A if present by adapting or keeping them brief.").concat(sinhalaRule);
+    };
+    return {
+        name: 'translate-sub-dev-middleware',
+        configureServer: function (server) {
+            var _this = this;
+            server.middlewares.use('/api/translate-sub', function (req, res) { return __awaiter(_this, void 0, void 0, function () {
+                var chunks, totalBytes, chunk, buf, e_1_1, payload, rawLines, targetLang, targetLangName, lines_1, envVars, apiKey, configuredModel, candidateModels, requestBody, clientAborted_1, activeController_1, _loop_2, _i, candidateModels_1, model, state_2, _a;
+                var _b, req_1, req_1_1;
+                var _c, e_1, _d, _e;
+                var _f, _g, _h, _j, _k;
+                return __generator(this, function (_l) {
+                    switch (_l.label) {
+                        case 0:
+                            res.setHeader('Access-Control-Allow-Origin', '*');
+                            res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+                            res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+                            res.setHeader('Cache-Control', 'no-store');
+                            if (req.method === 'OPTIONS') {
+                                res.statusCode = 204;
+                                res.end();
+                                return [2 /*return*/];
+                            }
+                            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+                            if (req.method !== 'POST') {
+                                res.statusCode = 405;
+                                res.end(JSON.stringify({ available: false, reason: 'method_not_allowed' }));
+                                return [2 /*return*/];
+                            }
+                            _l.label = 1;
+                        case 1:
+                            _l.trys.push([1, 18, , 19]);
+                            chunks = [];
+                            totalBytes = 0;
+                            _l.label = 2;
+                        case 2:
+                            _l.trys.push([2, 7, 8, 13]);
+                            _b = true, req_1 = __asyncValues(req);
+                            _l.label = 3;
+                        case 3: return [4 /*yield*/, req_1.next()];
+                        case 4:
+                            if (!(req_1_1 = _l.sent(), _c = req_1_1.done, !_c)) return [3 /*break*/, 6];
+                            _e = req_1_1.value;
+                            _b = false;
+                            chunk = _e;
+                            buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                            totalBytes += buf.length;
+                            if (totalBytes > 512 * 1024) {
+                                res.statusCode = 413;
+                                res.end(JSON.stringify({ available: false, reason: 'payload_too_large' }));
+                                return [2 /*return*/];
+                            }
+                            chunks.push(buf);
+                            _l.label = 5;
+                        case 5:
+                            _b = true;
+                            return [3 /*break*/, 3];
+                        case 6: return [3 /*break*/, 13];
+                        case 7:
+                            e_1_1 = _l.sent();
+                            e_1 = { error: e_1_1 };
+                            return [3 /*break*/, 13];
+                        case 8:
+                            _l.trys.push([8, , 11, 12]);
+                            if (!(!_b && !_c && (_d = req_1.return))) return [3 /*break*/, 10];
+                            return [4 /*yield*/, _d.call(req_1)];
+                        case 9:
+                            _l.sent();
+                            _l.label = 10;
+                        case 10: return [3 /*break*/, 12];
+                        case 11:
+                            if (e_1) throw e_1.error;
+                            return [7 /*endfinally*/];
+                        case 12: return [7 /*endfinally*/];
+                        case 13:
+                            payload = void 0;
+                            try {
+                                payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+                            }
+                            catch (_m) {
+                                res.statusCode = 400;
+                                res.end(JSON.stringify({ available: false, reason: 'invalid_json' }));
+                                return [2 /*return*/];
+                            }
+                            rawLines = payload === null || payload === void 0 ? void 0 : payload.lines;
+                            targetLang = typeof (payload === null || payload === void 0 ? void 0 : payload.targetLang) === 'string' ? payload.targetLang.trim() : '';
+                            targetLangName = typeof (payload === null || payload === void 0 ? void 0 : payload.targetLangName) === 'string'
+                                ? payload.targetLangName.trim()
+                                : undefined;
+                            if (!Array.isArray(rawLines) ||
+                                rawLines.length === 0 ||
+                                rawLines.length > 60 ||
+                                !targetLang) {
+                                res.statusCode = 400;
+                                res.end(JSON.stringify({ available: false, reason: 'invalid_request' }));
+                                return [2 /*return*/];
+                            }
+                            lines_1 = rawLines.map(function (item) {
+                                return typeof item === 'string' ? item : String(item !== null && item !== void 0 ? item : '');
+                            });
+                            envVars = loadEnv('development', process.cwd(), '');
+                            apiKey = (process.env.GEMINI_API_KEY ||
+                                process.env.GOOGLE_AI_API_KEY ||
+                                envVars.GEMINI_API_KEY ||
+                                envVars.GOOGLE_AI_API_KEY ||
+                                '').trim();
+                            if (!apiKey) {
+                                res.end(JSON.stringify({ available: false, reason: 'no_key' }));
+                                return [2 /*return*/];
+                            }
+                            configuredModel = (process.env.GEMINI_MODEL ||
+                                envVars.GEMINI_MODEL ||
+                                '').trim();
+                            candidateModels = Array.from(new Set((configuredModel
+                                ? [
+                                    configuredModel,
+                                    'gemini-flash-lite-latest',
+                                    'gemini-3.5-flash-lite',
+                                    'gemini-flash-latest',
+                                ]
+                                : [
+                                    'gemini-flash-lite-latest',
+                                    'gemini-3.5-flash-lite',
+                                    'gemini-flash-latest',
+                                ]).filter(Boolean)));
+                            requestBody = JSON.stringify({
+                                systemInstruction: {
+                                    parts: [{ text: buildSystemInstruction(targetLang, targetLangName) }],
+                                },
+                                contents: [
+                                    {
+                                        role: 'user',
+                                        parts: [
+                                            {
+                                                text: JSON.stringify({
+                                                    targetLang: targetLang,
+                                                    count: lines_1.length,
+                                                    lines: lines_1,
+                                                }),
+                                            },
+                                        ],
+                                    },
+                                ],
+                                generationConfig: {
+                                    temperature: 0.35,
+                                    responseMimeType: 'application/json',
+                                    responseSchema: {
+                                        type: 'OBJECT',
+                                        properties: {
+                                            translations: {
+                                                type: 'ARRAY',
+                                                items: { type: 'STRING' },
+                                            },
+                                        },
+                                        required: ['translations'],
+                                    },
+                                },
+                            });
+                            clientAborted_1 = false;
+                            activeController_1 = null;
+                            req.on('close', function () {
+                                if (!res.writableEnded) {
+                                    clientAborted_1 = true;
+                                    activeController_1 === null || activeController_1 === void 0 ? void 0 : activeController_1.abort();
+                                }
+                            });
+                            _loop_2 = function (model) {
+                                var endpoint, controller, timer, upstream, errSnippet, data, rawText, parsed, err_3, msg;
+                                return __generator(this, function (_o) {
+                                    switch (_o.label) {
+                                        case 0:
+                                            if (clientAborted_1)
+                                                return [2 /*return*/, { value: void 0 }];
+                                            endpoint = "https://generativelanguage.googleapis.com/v1beta/models/".concat(encodeURIComponent(model), ":generateContent?key=").concat(encodeURIComponent(apiKey));
+                                            controller = new AbortController();
+                                            activeController_1 = controller;
+                                            timer = setTimeout(function () { return controller.abort(); }, 20000);
+                                            _o.label = 1;
+                                        case 1:
+                                            _o.trys.push([1, 6, 7, 8]);
+                                            return [4 /*yield*/, fetch(endpoint, {
+                                                    method: 'POST',
+                                                    signal: controller.signal,
+                                                    headers: { 'Content-Type': 'application/json' },
+                                                    body: requestBody,
+                                                })];
+                                        case 2:
+                                            upstream = _o.sent();
+                                            if (!!upstream.ok) return [3 /*break*/, 4];
+                                            return [4 /*yield*/, upstream.text().catch(function () { return ''; })];
+                                        case 3:
+                                            errSnippet = (_o.sent()).slice(0, 180);
+                                            console.warn('[translate-sub] Gemini upstream HTTP', model, upstream.status, errSnippet);
+                                            if (upstream.status === 404 ||
+                                                upstream.status === 503 ||
+                                                upstream.status === 429) {
+                                                return [2 /*return*/, "continue"];
+                                            }
+                                            res.end(JSON.stringify({ available: false, reason: 'upstream_error' }));
+                                            return [2 /*return*/, { value: void 0 }];
+                                        case 4: return [4 /*yield*/, upstream.json()];
+                                        case 5:
+                                            data = (_o.sent());
+                                            rawText = (_k = (_j = (_h = (_g = (_f = data.candidates) === null || _f === void 0 ? void 0 : _f[0]) === null || _g === void 0 ? void 0 : _g.content) === null || _h === void 0 ? void 0 : _h.parts) === null || _j === void 0 ? void 0 : _j[0]) === null || _k === void 0 ? void 0 : _k.text;
+                                            if (!rawText) {
+                                                return [2 /*return*/, "continue"];
+                                            }
+                                            parsed = JSON.parse(rawText);
+                                            if (!Array.isArray(parsed.translations) ||
+                                                parsed.translations.length !== lines_1.length) {
+                                                return [2 /*return*/, "continue"];
+                                            }
+                                            res.end(JSON.stringify({
+                                                available: true,
+                                                engine: 'gemini',
+                                                model: model,
+                                                translations: parsed.translations.map(function (t, idx) {
+                                                    var s = typeof t === 'string' ? t.trim() : '';
+                                                    return s || lines_1[idx];
+                                                }),
+                                            }));
+                                            return [2 /*return*/, { value: void 0 }];
+                                        case 6:
+                                            err_3 = _o.sent();
+                                            if (clientAborted_1)
+                                                return [2 /*return*/, { value: void 0 }];
+                                            msg = err_3 instanceof Error ? err_3.message : 'unknown';
+                                            console.warn('[translate-sub] Gemini request failed', model, msg);
+                                            return [2 /*return*/, "continue"];
+                                        case 7:
+                                            clearTimeout(timer);
+                                            if (activeController_1 === controller) {
+                                                activeController_1 = null;
+                                            }
+                                            return [7 /*endfinally*/];
+                                        case 8: return [2 /*return*/];
+                                    }
+                                });
+                            };
+                            _i = 0, candidateModels_1 = candidateModels;
+                            _l.label = 14;
+                        case 14:
+                            if (!(_i < candidateModels_1.length)) return [3 /*break*/, 17];
+                            model = candidateModels_1[_i];
+                            return [5 /*yield**/, _loop_2(model)];
+                        case 15:
+                            state_2 = _l.sent();
+                            if (typeof state_2 === "object")
+                                return [2 /*return*/, state_2.value];
+                            _l.label = 16;
+                        case 16:
+                            _i++;
+                            return [3 /*break*/, 14];
+                        case 17:
+                            if (!clientAborted_1 && !res.headersSent) {
+                                res.end(JSON.stringify({ available: false, reason: 'upstream_error' }));
+                            }
+                            return [3 /*break*/, 19];
+                        case 18:
+                            _a = _l.sent();
+                            if (!res.headersSent) {
+                                res.end(JSON.stringify({ available: false, reason: 'upstream_error' }));
+                            }
+                            return [3 /*break*/, 19];
+                        case 19: return [2 /*return*/];
+                    }
+                });
+            }); });
+        },
+    };
+}
 export default defineConfig({
-    plugins: [react(), imdbVideoDevPlugin(), hlsProxyDevPlugin(), mediaDevPlugin(), magnetsDevPlugin(), streamsDevPlugin()],
+    plugins: [react(), imdbVideoDevPlugin(), hlsProxyDevPlugin(), mediaDevPlugin(), magnetsDevPlugin(), streamsDevPlugin(), translateSubDevPlugin()],
     resolve: {
         alias: {
             '@': path.resolve(__dirname, './src'),

@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from 'vite'
+import { defineConfig, loadEnv, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 import { Readable } from 'node:stream'
@@ -966,8 +966,276 @@ const ytsProxyEntries = Object.fromEntries(
     ])
 )
 
+function translateSubDevPlugin(): Plugin {
+  const buildSystemInstruction = (targetLang: string, targetLangName?: string) => {
+    const langLabel = targetLangName ? `${targetLangName} (${targetLang})` : targetLang;
+    const sinhalaRule =
+      targetLang.toLowerCase() === 'si'
+        ? `
+- Because the target is Sinhala (si), you MUST write natural everyday spoken Sri Lankan Sinhala (කථන සිංහල) used in real conversation and modern movie subtitles — NEVER stiff/textbook written Sinhala.
+  - Prefer natural spoken forms like: ඔයා / මේක / ඒක / කරන්න බෑ / කරන්නේ නෑ / කොහොමද? / මොකක්ද? / මොකද වුණේ? / දන්නවා / දන්නේ නෑ / ඉන්නවා / ගියා / ආවා.
+  - Use natural "ඔයා / ඔයාට" for everyday conversation, and only use harsh/casual "උඹ / තමුසේ" when the character's tone is genuinely angry or rough.
+  - Avoid formal literary/bookish forms like: ඔබ / කළ නොහැක / නොමැත / කෙසේද? / කුමක්ද? / සිදු වූයේද? / සිටියි / පැවසීය / ගියේය.`
+        : '';
+
+    return `You are an expert movie and TV subtitle localizer translating sequential dialogue cues into ${langLabel}.
+
+Rules:
+- Read all lines together as one continuous scene so you understand speaker tone, gender/relationship context, and sentences split across adjacent cues.
+- Return a JSON object with a "translations" array of strings whose length and index order MUST match the input array 1-to-1 (never merge, drop, or reorder indices).
+- If one sentence spans 2 or 3 consecutive cues, translate the full sentence mentally for natural word order, then split the translated wording cleanly across those exact cue positions so each cue aligns with its timing.
+- Use natural, conversational everyday spoken dialogue — never stiff, literal, or textbook phrasing. Translate idioms, slang, and exclamations by meaning and emotion.
+- Keep cues concise and easy to read on screen, and preserve leading "- " speaker dashes for two-speaker dialogue cues.
+- Preserve short sound tags like [sighs] or ♪ if present by adapting or keeping them brief.${sinhalaRule}`;
+  };
+
+  return {
+    name: 'translate-sub-dev-middleware',
+    configureServer(server) {
+      server.middlewares.use('/api/translate-sub', async (req, res) => {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+        res.setHeader('Cache-Control', 'no-store');
+
+        if (req.method === 'OPTIONS') {
+          res.statusCode = 204;
+          res.end();
+          return;
+        }
+
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        if (req.method !== 'POST') {
+          res.statusCode = 405;
+          res.end(JSON.stringify({ available: false, reason: 'method_not_allowed' }));
+          return;
+        }
+
+        try {
+          const chunks: Buffer[] = [];
+          let totalBytes = 0;
+          for await (const chunk of req) {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            totalBytes += buf.length;
+            if (totalBytes > 512 * 1024) {
+              res.statusCode = 413;
+              res.end(JSON.stringify({ available: false, reason: 'payload_too_large' }));
+              return;
+            }
+            chunks.push(buf);
+          }
+
+          let payload: { lines?: unknown; targetLang?: unknown; targetLangName?: unknown };
+          try {
+            payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+              lines?: unknown;
+              targetLang?: unknown;
+              targetLangName?: unknown;
+            };
+          } catch {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ available: false, reason: 'invalid_json' }));
+            return;
+          }
+
+          const rawLines = payload?.lines;
+          const targetLang =
+            typeof payload?.targetLang === 'string' ? payload.targetLang.trim() : '';
+          const targetLangName =
+            typeof payload?.targetLangName === 'string'
+              ? payload.targetLangName.trim()
+              : undefined;
+
+          if (
+            !Array.isArray(rawLines) ||
+            rawLines.length === 0 ||
+            rawLines.length > 60 ||
+            !targetLang
+          ) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ available: false, reason: 'invalid_request' }));
+            return;
+          }
+
+          const lines = rawLines.map((item) =>
+            typeof item === 'string' ? item : String(item ?? '')
+          );
+          const envVars = loadEnv('development', process.cwd(), '');
+          const apiKey = (
+            process.env.GEMINI_API_KEY ||
+            process.env.GOOGLE_AI_API_KEY ||
+            envVars.GEMINI_API_KEY ||
+            envVars.GOOGLE_AI_API_KEY ||
+            ''
+          ).trim();
+
+          if (!apiKey) {
+            res.end(JSON.stringify({ available: false, reason: 'no_key' }));
+            return;
+          }
+
+          const configuredModel = (
+            process.env.GEMINI_MODEL ||
+            envVars.GEMINI_MODEL ||
+            ''
+          ).trim();
+          const candidateModels = Array.from(
+            new Set(
+              (configuredModel
+                ? [
+                    configuredModel,
+                    'gemini-flash-lite-latest',
+                    'gemini-3.5-flash-lite',
+                    'gemini-flash-latest',
+                  ]
+                : [
+                    'gemini-flash-lite-latest',
+                    'gemini-3.5-flash-lite',
+                    'gemini-flash-latest',
+                  ]
+              ).filter(Boolean)
+            )
+          );
+
+          const requestBody = JSON.stringify({
+            systemInstruction: {
+              parts: [{ text: buildSystemInstruction(targetLang, targetLangName) }],
+            },
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      targetLang,
+                      count: lines.length,
+                      lines,
+                    }),
+                  },
+                ],
+              },
+            ],
+            generationConfig: {
+              temperature: 0.35,
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: 'OBJECT',
+                properties: {
+                  translations: {
+                    type: 'ARRAY',
+                    items: { type: 'STRING' },
+                  },
+                },
+                required: ['translations'],
+              },
+            },
+          });
+
+          let clientAborted = false;
+          let activeController: AbortController | null = null;
+          req.on('close', () => {
+            if (!res.writableEnded) {
+              clientAborted = true;
+              activeController?.abort();
+            }
+          });
+
+          for (const model of candidateModels) {
+            if (clientAborted) return;
+
+            const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+              model
+            )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+            const controller = new AbortController();
+            activeController = controller;
+            const timer = setTimeout(() => controller.abort(), 20000);
+
+            try {
+              const upstream = await fetch(endpoint, {
+                method: 'POST',
+                signal: controller.signal,
+                headers: { 'Content-Type': 'application/json' },
+                body: requestBody,
+              });
+
+              if (!upstream.ok) {
+                const errSnippet = (await upstream.text().catch(() => '')).slice(0, 180);
+                console.warn(
+                  '[translate-sub] Gemini upstream HTTP',
+                  model,
+                  upstream.status,
+                  errSnippet
+                );
+                if (
+                  upstream.status === 404 ||
+                  upstream.status === 503 ||
+                  upstream.status === 429
+                ) {
+                  continue;
+                }
+                res.end(JSON.stringify({ available: false, reason: 'upstream_error' }));
+                return;
+              }
+
+              const data = (await upstream.json()) as {
+                candidates?: Array<{
+                  content?: { parts?: Array<{ text?: string }> };
+                }>;
+              };
+              const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+              if (!rawText) {
+                continue;
+              }
+
+              const parsed = JSON.parse(rawText) as { translations?: unknown };
+              if (
+                !Array.isArray(parsed.translations) ||
+                parsed.translations.length !== lines.length
+              ) {
+                continue;
+              }
+
+              res.end(
+                JSON.stringify({
+                  available: true,
+                  engine: 'gemini',
+                  model,
+                  translations: parsed.translations.map((t, idx) => {
+                    const s = typeof t === 'string' ? t.trim() : '';
+                    return s || lines[idx];
+                  }),
+                })
+              );
+              return;
+            } catch (err) {
+              if (clientAborted) return;
+              const msg = err instanceof Error ? err.message : 'unknown';
+              console.warn('[translate-sub] Gemini request failed', model, msg);
+              continue;
+            } finally {
+              clearTimeout(timer);
+              if (activeController === controller) {
+                activeController = null;
+              }
+            }
+          }
+
+          if (!clientAborted && !res.headersSent) {
+            res.end(JSON.stringify({ available: false, reason: 'upstream_error' }));
+          }
+        } catch {
+          if (!res.headersSent) {
+            res.end(JSON.stringify({ available: false, reason: 'upstream_error' }));
+          }
+        }
+      });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), imdbVideoDevPlugin(), hlsProxyDevPlugin(), mediaDevPlugin(), magnetsDevPlugin(), streamsDevPlugin()],
+  plugins: [react(), imdbVideoDevPlugin(), hlsProxyDevPlugin(), mediaDevPlugin(), magnetsDevPlugin(), streamsDevPlugin(), translateSubDevPlugin()],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
