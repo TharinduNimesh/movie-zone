@@ -1,7 +1,7 @@
 import {
   MediaAdapterEnv,
   resolveAuthorizedMedia,
-} from "../../_shared/mediaAdapters";
+} from "../../../_shared/mediaAdapters";
 
 interface MediaEndpointContext {
   request: Request;

@@ -85,7 +85,10 @@ export async function fetchDirectStreams(
 
   const promise = (async (): Promise<AggregatedStreams> => {
     try {
-      const endpoint = `/api/media/${params.type}/${encodeURIComponent(
+      const backendBase = (
+        import.meta.env.VITE_BACKEND_URL || ""
+      ).replace(/\/+$/, "");
+      const endpoint = `${backendBase}/api/media/${params.type}/${encodeURIComponent(
         String(params.tmdbId)
       )}${queryStr ? `?${queryStr}` : ""}`;
       const res = await fetch(endpoint, {
@@ -99,6 +102,8 @@ export async function fetchDirectStreams(
         sources?: Array<Partial<DirectStreamSource> & { format?: "hls" | "mp4" }>;
         subtitles?: SubtitleTrack[];
       };
+      const resolveUrl = (rawUrl: string) =>
+        backendBase && rawUrl.startsWith("/") ? `${backendBase}${rawUrl}` : rawUrl;
       const result: AggregatedStreams = {
         sources: Array.isArray(data.sources)
           ? data.sources
@@ -109,12 +114,17 @@ export async function fetchDirectStreams(
                 id: s.id || `media-${idx + 1}`,
                 provider: s.provider || "CDN",
                 label: s.label || `Stream ${idx + 1}`,
-                url: s.url,
+                url: resolveUrl(s.url),
                 type: s.format || s.type || (s.url.includes(".mp4") ? "mp4" : "hls"),
                 quality: s.quality || "Auto",
               }))
           : [],
-        subtitles: Array.isArray(data.subtitles) ? data.subtitles : [],
+        subtitles: Array.isArray(data.subtitles)
+          ? data.subtitles.map((sub) => ({
+              ...sub,
+              url: resolveUrl(sub.url),
+            }))
+          : [],
       };
 
       if (streamCache.size >= 40) {
