@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import {
   Captions,
   Check,
@@ -18,7 +17,6 @@ import {
   Upload,
   Volume2,
   VolumeX,
-  X,
 } from "lucide-react";
 import type Hls from "hls.js";
 import type { SubtitleTrack } from "../../utils/streamAggregator";
@@ -273,7 +271,6 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const [volume, setVolume] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [isCompactPlayer, setIsCompactPlayer] = useState(false);
   const [isNativeVideoFs, setIsNativeVideoFs] = useState(false);
   const [activeCueText, setActiveCueText] = useState("");
   const [showControls, setShowControls] = useState(true);
@@ -485,7 +482,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   };
 
   const GLASS_MENU_CLASS =
-    "overflow-y-auto overscroll-contain rounded-2xl bg-[#0e0e15]/72 backdrop-blur-2xl border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_24px_56px_-12px_rgba(0,0,0,0.92)]";
+    "pointer-events-auto max-h-full sm:max-h-[min(20rem,100%)] overflow-y-auto overscroll-contain rounded-2xl bg-[#0e0e15]/88 backdrop-blur-2xl border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_24px_56px_-12px_rgba(0,0,0,0.92)]";
   const GLASS_ITEM_ACTIVE =
     "bg-white/[0.14] border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] text-white font-semibold";
   const GLASS_ITEM_IDLE =
@@ -643,8 +640,14 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       };
     }
 
-    // Native Safari HLS support
-    if (video.canPlayType("application/vnd.apple.mpegurl")) {
+    // Prefer hls.js (MSE) whenever supported; only fall back to native HLS
+    // (e.g. iOS Safari) when hls.js is unsupported. Modern Chromium/Android
+    // can return "maybe" for canPlayType("application/vnd.apple.mpegurl")
+    // while failing to play proxied HLS playlists natively.
+    let recoveryTimer: number | null = null;
+    let nativeCleanup: (() => void) | null = null;
+
+    const attachNativeHls = () => {
       video.src = src;
       const onLoaded = () => markReady();
       const onError = () => {
@@ -655,27 +658,23 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       };
       video.addEventListener("loadedmetadata", onLoaded, { once: true });
       video.addEventListener("error", onError, { once: true });
-      return () => {
-        cancelled = true;
-        if (resumeToastTimer !== null) window.clearTimeout(resumeToastTimer);
-        video.removeEventListener("loadedmetadata", onCanResume);
-        video.removeEventListener("durationchange", onCanResume);
-        video.removeEventListener("canplay", onCanResume);
+      nativeCleanup = () => {
         video.removeEventListener("loadedmetadata", onLoaded);
         video.removeEventListener("error", onError);
-        video.removeAttribute("src");
-        video.load();
       };
-    }
+    };
 
-    // Lazy-load hls.js for Chrome / Firefox / Edge
-    let recoveryTimer: number | null = null;
     (async () => {
       try {
         const { default: HlsLib } = await import("hls.js");
         if (cancelled) return;
         if (!HlsLib.isSupported()) {
-          onFatalError?.("HLS playback is not supported in this browser.");
+          if (video.canPlayType("application/vnd.apple.mpegurl")) {
+            attachNativeHls();
+          } else {
+            setIsBuffering(false);
+            onFatalError?.("HLS playback is not supported in this browser.");
+          }
           return;
         }
 
@@ -797,6 +796,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       video.removeEventListener("loadedmetadata", onCanResume);
       video.removeEventListener("durationchange", onCanResume);
       video.removeEventListener("canplay", onCanResume);
+      nativeCleanup?.();
       hlsRef.current?.destroy();
       hlsRef.current = null;
       video.removeAttribute("src");
@@ -997,29 +997,6 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       unlockOrientation();
     };
   }, [lockLandscapeIfMobile, unlockOrientation]);
-
-  // Measure player container so tiny portrait/PiP frames use a full-height sheet portal
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el || typeof window === "undefined") return;
-
-    const updateSize = () => {
-      const rect = el.getBoundingClientRect();
-      setIsCompactPlayer(rect.height < 320 || rect.width < 520);
-    };
-
-    updateSize();
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(updateSize);
-      ro.observe(el);
-    }
-    window.addEventListener("resize", updateSize);
-    return () => {
-      ro?.disconnect();
-      window.removeEventListener("resize", updateSize);
-    };
-  }, []);
 
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
@@ -1226,54 +1203,29 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [togglePlay, skip, toggleFullscreen, toggleMute, bumpControls]);
 
-  const useMobileSheet =
-    isCompactPlayer && !isFullscreen && typeof document !== "undefined";
-
-  const renderActiveMenuContent = () => {
-    if (!openMenu) return null;
-
-    if (openMenu === "subs" && !isLive) {
-      return (
-        <div
-          className={`flex flex-col overflow-hidden rounded-2xl bg-[#0e0e15]/72 backdrop-blur-2xl border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_24px_56px_-12px_rgba(0,0,0,0.92)] ${
-            useMobileSheet
-              ? "w-full max-w-sm max-h-[75dvh]"
-              : "pointer-events-auto w-72 max-w-full max-h-[min(24rem,100%)]"
-          }`}
-        >
-          {subMenuView === "tracks" ? (
-            <>
-              {/* Tracks Header with Gear Icon to open Customize */}
-              <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-white/10 shrink-0">
-                <span className="text-xs font-semibold text-white">
-                  Subtitles
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setSubMenuView("customize")}
-                    aria-label="Customize subtitles"
-                    title="Customize subtitles"
-                    className="inline-flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/20 px-2.5 py-1 text-[11px] font-medium text-white/90 transition-colors"
-                  >
-                    <Settings className="h-3.5 w-3.5" />
-                    <span>Customize</span>
-                  </button>
-                  {useMobileSheet && (
-                    <button
-                      type="button"
-                      onClick={() => setOpenMenu(null)}
-                      aria-label="Close subtitles menu"
-                      className="flex h-6 w-6 items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-neutral-300 hover:text-white transition-colors"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
+  const renderSubsPopover = () => (
+    <div className="pointer-events-auto w-[min(17.5rem,100%)] sm:w-72 max-h-full sm:max-h-[min(24rem,100%)] flex flex-col overflow-hidden rounded-2xl bg-[#0e0e15]/88 backdrop-blur-2xl border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_24px_56px_-12px_rgba(0,0,0,0.92)]">
+      {subMenuView === "tracks" ? (
+        <>
+          {/* Tracks Header with Gear Icon to open Customize */}
+          <div className="flex items-center justify-between px-2.5 py-1.5 sm:px-3 sm:py-2 border-b border-white/10 shrink-0">
+            <span className="text-xs font-semibold text-white">
+              Subtitles
+            </span>
+            <button
+              type="button"
+              onClick={() => setSubMenuView("customize")}
+              aria-label="Customize subtitles"
+              title="Customize subtitles"
+              className="inline-flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/20 px-2 sm:px-2.5 py-0.5 sm:py-1 text-[11px] font-medium text-white/90 transition-colors"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              <span>Customize</span>
+            </button>
+          </div>
 
               {/* Track List */}
-              <div className="flex-1 overflow-y-auto overscroll-contain p-2 space-y-1">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-1.5 sm:p-2 space-y-0.5 sm:space-y-1">
                 <button
                   type="button"
                   onClick={() => setActiveSubIndex(-1)}
@@ -1308,7 +1260,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
               </div>
 
               {/* Footer: Auto-Translate & Upload */}
-              <div className="border-t border-white/10 p-2 space-y-1.5 shrink-0 bg-white/[0.02]">
+              <div className="border-t border-white/10 p-1.5 sm:p-2 space-y-1 sm:space-y-1.5 shrink-0 bg-white/[0.02]">
                 {allSubtitles.length > 0 && (
                   <div className="flex items-center gap-1.5">
                     <select
@@ -1383,7 +1335,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           ) : (
             <>
               {/* Customize Header with Back & Reset */}
-              <div className="flex items-center justify-between gap-2 px-2.5 py-2.5 border-b border-white/10 shrink-0">
+              <div className="flex items-center justify-between px-2.5 py-2 border-b border-white/10 shrink-0">
                 <button
                   type="button"
                   onClick={() => setSubMenuView("tracks")}
@@ -1392,29 +1344,17 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                   <ChevronLeft className="h-3.5 w-3.5" />
                   <span>Subtitles</span>
                 </button>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={resetSubPrefs}
-                    className="text-[11px] text-neutral-400 hover:text-white px-2 py-0.5 rounded-full hover:bg-white/10 transition-colors"
-                  >
-                    Reset
-                  </button>
-                  {useMobileSheet && (
-                    <button
-                      type="button"
-                      onClick={() => setOpenMenu(null)}
-                      aria-label="Close customize menu"
-                      className="flex h-6 w-6 items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-neutral-300 hover:text-white transition-colors"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={resetSubPrefs}
+                  className="text-[11px] text-neutral-400 hover:text-white px-2 py-0.5 rounded-full hover:bg-white/10 transition-colors"
+                >
+                  Reset
+                </button>
               </div>
 
               {/* Customize Controls + Live Mini Preview */}
-              <div className="flex-1 overflow-y-auto overscroll-contain p-2.5 space-y-3">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-2 sm:p-2.5 space-y-2.5 sm:space-y-3">
                 <div
                   className={`rounded-xl bg-black/75 border border-white/10 px-2.5 py-2 min-h-[42px] flex items-center ${
                     subPrefs.align === "left"
@@ -1609,126 +1549,82 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
             </>
           )}
         </div>
-      );
-    }
+  );
 
-    if (openMenu === "speed" && !isLive) {
-      return (
-        <div
-          className={`${GLASS_MENU_CLASS} p-1.5 space-y-0.5 ${
-            useMobileSheet
-              ? "w-full max-w-xs max-h-[60dvh]"
-              : "pointer-events-auto w-32 max-h-[min(18rem,100%)]"
+  const renderSpeedPopover = () => (
+    <div className={`${GLASS_MENU_CLASS} w-32 p-1.5 space-y-0.5`}>
+      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
+        Speed
+      </div>
+      {PLAYBACK_RATES.map((rate) => (
+        <button
+          key={rate}
+          type="button"
+          onClick={() => selectSpeed(rate)}
+          className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs transition-all ${
+            playbackRate === rate ? GLASS_ITEM_ACTIVE : GLASS_ITEM_IDLE
           }`}
         >
-          <div className="flex items-center justify-between px-2 py-1">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
-              Speed
-            </span>
-            {useMobileSheet && (
-              <button
-                type="button"
-                onClick={() => setOpenMenu(null)}
-                aria-label="Close speed menu"
-                className="flex h-5 w-5 items-center justify-center rounded-full bg-white/10 text-neutral-300"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            )}
-          </div>
-          {PLAYBACK_RATES.map((rate) => (
-            <button
-              key={rate}
-              type="button"
-              onClick={() => selectSpeed(rate)}
-              className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs transition-all ${
-                playbackRate === rate ? GLASS_ITEM_ACTIVE : GLASS_ITEM_IDLE
-              }`}
-            >
-              {rate}x
-            </button>
-          ))}
-        </div>
-      );
-    }
+          {rate}x
+        </button>
+      ))}
+    </div>
+  );
 
-    if (openMenu === "quality" && showQualityMenu) {
-      return (
-        <div
-          className={`${GLASS_MENU_CLASS} p-1.5 space-y-0.5 ${
-            useMobileSheet
-              ? "w-full max-w-xs max-h-[60dvh]"
-              : "pointer-events-auto w-44 max-h-[min(18rem,100%)]"
-          }`}
-        >
-          <div className="flex items-center justify-between px-2.5 py-1">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
-              Quality
-            </span>
-            {useMobileSheet && (
+  const renderQualityPopover = () => (
+    <div className={`${GLASS_MENU_CLASS} w-44 p-1.5 space-y-0.5`}>
+      <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
+        Quality
+      </div>
+      {hasExternalQualities
+        ? qualitySources.map((q) => {
+            const isActive = q.key === activeQualitySourceKey;
+            const badge =
+              q.quality === "2160p"
+                ? "4K"
+                : q.quality === "1080p" || q.quality === "720p"
+                ? "HD"
+                : q.streamType?.toUpperCase();
+            return (
               <button
+                key={q.key}
                 type="button"
-                onClick={() => setOpenMenu(null)}
-                aria-label="Close quality menu"
-                className="flex h-5 w-5 items-center justify-center rounded-full bg-white/10 text-neutral-300"
+                onClick={() => handleSelectExternalQuality(q.key)}
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-xs transition-all ${
+                  isActive ? GLASS_ITEM_ACTIVE : GLASS_ITEM_IDLE
+                }`}
               >
-                <X className="h-3 w-3" />
-              </button>
-            )}
-          </div>
-          {hasExternalQualities
-            ? qualitySources.map((q) => {
-                const isActive = q.key === activeQualitySourceKey;
-                const badge =
-                  q.quality === "2160p"
-                    ? "4K"
-                    : q.quality === "1080p" || q.quality === "720p"
-                    ? "HD"
-                    : q.streamType?.toUpperCase();
-                return (
-                  <button
-                    key={q.key}
-                    type="button"
-                    onClick={() => handleSelectExternalQuality(q.key)}
-                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-xs transition-all ${
-                      isActive ? GLASS_ITEM_ACTIVE : GLASS_ITEM_IDLE
+                <span className="truncate">{q.quality || q.label}</span>
+                {badge && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold tracking-wider ${
+                      isActive
+                        ? "bg-white/20 text-white"
+                        : "bg-white/[0.08] text-neutral-400"
                     }`}
                   >
-                    <span className="truncate">{q.quality || q.label}</span>
-                    {badge && (
-                      <span
-                        className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold tracking-wider ${
-                          isActive
-                            ? "bg-white/20 text-white"
-                            : "bg-white/[0.08] text-neutral-400"
-                        }`}
-                      >
-                        {badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })
-            : qualityLevels.map((lvl) => (
-                <button
-                  key={lvl.index}
-                  type="button"
-                  onClick={() => selectQuality(lvl.index)}
-                  className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs transition-all ${
-                    activeQuality === lvl.index
-                      ? GLASS_ITEM_ACTIVE
-                      : GLASS_ITEM_IDLE
-                  }`}
-                >
-                  {lvl.label}
-                </button>
-              ))}
-        </div>
-      );
-    }
-
-    return null;
-  };
+                    {badge}
+                  </span>
+                )}
+              </button>
+            );
+          })
+        : qualityLevels.map((lvl) => (
+            <button
+              key={lvl.index}
+              type="button"
+              onClick={() => selectQuality(lvl.index)}
+              className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs transition-all ${
+                activeQuality === lvl.index
+                  ? GLASS_ITEM_ACTIVE
+                  : GLASS_ITEM_IDLE
+              }`}
+            >
+              {lvl.label}
+            </button>
+          ))}
+    </div>
+  );
 
   const progressPct = duration > 0 ? (currentTime / duration) * 100 : 0;
   const bufferedPct = duration > 0 ? (bufferedEnd / duration) * 100 : 0;
@@ -2207,37 +2103,21 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         </div>
       </div>
 
-      {/* Desktop & Fullscreen Floating Menu (outside dock to avoid nested backdrop-blur & seek-bar overlap) */}
-      {openMenu && !useMobileSheet && showControls && (
+      {/* Popover Menus (sibling of control dock so backdrop-blur works cleanly, never overlaps seek bar, and stays bounded inside the player frame) */}
+      {openMenu && showControls && (
         <div
-          className="pointer-events-none absolute top-2 sm:top-3 right-2 sm:right-3.5 left-2 sm:left-auto bottom-[4.35rem] sm:bottom-[5.25rem] z-30 flex flex-col items-end justify-end"
+          className={`pointer-events-none absolute top-1.5 sm:top-3 right-1.5 sm:right-3.5 left-1.5 sm:left-auto z-30 flex flex-col items-end justify-end ${
+            isLive
+              ? "bottom-[3.25rem] sm:bottom-[4.25rem]"
+              : "bottom-[4.75rem] sm:bottom-[5.75rem]"
+          }`}
           onClick={(e) => e.stopPropagation()}
         >
-          {renderActiveMenuContent()}
+          {openMenu === "subs" && !isLive && renderSubsPopover()}
+          {openMenu === "speed" && !isLive && renderSpeedPopover()}
+          {openMenu === "quality" && showQualityMenu && renderQualityPopover()}
         </div>
       )}
-
-      {/* Compact Mobile Portrait / PiP Sheet Portal (escapes aspect-video overflow-hidden) */}
-      {openMenu &&
-        useMobileSheet &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/25 p-3"
-            onClick={(e) => {
-              e.stopPropagation();
-              setOpenMenu(null);
-              bumpControls();
-            }}
-          >
-            <div
-              className="w-full flex justify-center"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {renderActiveMenuContent()}
-            </div>
-          </div>,
-          document.body
-        )}
     </div>
   );
 };
