@@ -485,7 +485,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   };
 
   const GLASS_MENU_CLASS =
-    "overflow-y-auto overscroll-contain rounded-2xl bg-[#0e0e15]/88 backdrop-blur-2xl border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_24px_56px_-12px_rgba(0,0,0,0.92)]";
+    "overflow-y-auto overscroll-contain rounded-2xl bg-[#0e0e15]/72 backdrop-blur-2xl border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_24px_56px_-12px_rgba(0,0,0,0.92)]";
   const GLASS_ITEM_ACTIVE =
     "bg-white/[0.14] border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] text-white font-semibold";
   const GLASS_ITEM_IDLE =
@@ -1235,10 +1235,10 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     if (openMenu === "subs" && !isLive) {
       return (
         <div
-          className={`flex flex-col overflow-hidden rounded-2xl border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_24px_56px_-12px_rgba(0,0,0,0.92)] ${
+          className={`flex flex-col overflow-hidden rounded-2xl bg-[#0e0e15]/72 backdrop-blur-2xl border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_24px_56px_-12px_rgba(0,0,0,0.92)] ${
             useMobileSheet
-              ? "w-full max-w-sm max-h-[75dvh] bg-[#111119]/95"
-              : "pointer-events-auto w-72 max-w-full max-h-[min(24rem,100%)] bg-[#0e0e15]/88 backdrop-blur-2xl"
+              ? "w-full max-w-sm max-h-[75dvh]"
+              : "pointer-events-auto w-72 max-w-full max-h-[min(24rem,100%)]"
           }`}
         >
           {subMenuView === "tracks" ? (
@@ -1617,7 +1617,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         <div
           className={`${GLASS_MENU_CLASS} p-1.5 space-y-0.5 ${
             useMobileSheet
-              ? "w-full max-w-xs max-h-[60dvh] bg-[#111119]/95"
+              ? "w-full max-w-xs max-h-[60dvh]"
               : "pointer-events-auto w-32 max-h-[min(18rem,100%)]"
           }`}
         >
@@ -1657,7 +1657,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         <div
           className={`${GLASS_MENU_CLASS} p-1.5 space-y-0.5 ${
             useMobileSheet
-              ? "w-full max-w-xs max-h-[60dvh] bg-[#111119]/95"
+              ? "w-full max-w-xs max-h-[60dvh]"
               : "pointer-events-auto w-44 max-h-[min(18rem,100%)]"
           }`}
         >
@@ -2222,7 +2222,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         useMobileSheet &&
         createPortal(
           <div
-            className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-3"
+            className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/25 p-3"
             onClick={(e) => {
               e.stopPropagation();
               setOpenMenu(null);
