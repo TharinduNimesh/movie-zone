@@ -1,0 +1,62 @@
+name: TMDB Auto-Post to Telegram & Discord
+
+on:
+  schedule:
+    # Runs every 6 hours (00:00, 06:00, 12:00, 18:00 UTC)
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      max_posts:
+        description: "Number of titles to post in this run (1-5)"
+        required: false
+        default: "2"
+      dry_run:
+        description: "Preview without posting (true/false)"
+        required: false
+        default: "false"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tmdb-autopost
+  cancel-in-progress: false
+
+jobs:
+  autopost:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install stream probe dependencies
+        run: |
+          npm install --no-save @mzazimhenga/providers playwright
+          npx playwright install chromium --with-deps
+
+      - name: Fetch TMDB & Post to Telegram / Discord
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || '@MovieZoneOfficialChannel' }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          MAX_POSTS_PER_RUN: ${{ github.event.inputs.max_posts || '2' }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+          SITE_URL: "https://movies.eversoft.lk"
+          MIRROR_URL: "https://movie-zone.pages.dev"
+        run: node scripts/tmdb-autopost.mjs
+
+      - name: Save posted history
+        run: |
+          if ! git diff --quiet .github/autopost-state.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .github/autopost-state.json
+            git commit -m "chore: update TMDB autopost state [skip ci]"
+            git push
+          fi

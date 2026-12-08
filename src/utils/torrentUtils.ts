@@ -151,3 +151,117 @@ export const getTorrentHealth = (seeds: number) => {
 
 export const formatTorrentQuality = (quality?: string) =>
   quality?.toLowerCase() === "2160p" ? "4K UHD" : quality || "Standard";
+
+const DEFAULT_TORRENT_TRACKERS = [
+  "udp://open.demonii.com:1337/announce",
+  "udp://tracker.openbittorrent.com:80",
+  "udp://tracker.coppersurfer.tk:6969",
+  "udp://tracker.opentrackr.org:1337/announce",
+  "udp://glotorrents.pw:6969/announce",
+  "udp://p4p.arenabg.com:1337",
+  "udp://tracker.leechers-paradise.org:6969",
+]
+  .map((t) => `&tr=${encodeURIComponent(t)}`)
+  .join("");
+
+export function resolveMagnetUri(
+  torrent: TorrentInfo,
+  fallbackTitle = "movie"
+): string {
+  if (torrent.magnetLink) return torrent.magnetLink;
+  const hash = torrent.hash || torrent.infoHash || "";
+  if (!hash) return "";
+  const label = fallbackTitle || "movie";
+  return `magnet:?xt=urn:btih:${hash}&dn=${encodeURIComponent(label)}${DEFAULT_TORRENT_TRACKERS}`;
+}
+
+export async function downloadTorrentFile(
+  torrent: TorrentInfo,
+  fallbackTitle = "movie"
+): Promise<{ ok: boolean; fallbackMagnetCopied: boolean }> {
+  const hash = torrent.hash || torrent.infoHash || "";
+  const rawUrl = torrent.download_url || "";
+  const baseTitle = (fallbackTitle || "movie").trim();
+  const qualityTag = torrent.quality ? `-${torrent.quality}` : "";
+  const cleanFileName = `${baseTitle}${qualityTag}`
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, " ")
+    .replace(/\s+/g, ".")
+    .replace(/\.+/g, ".")
+    .replace(/^\.+|\.+$/g, "")
+    .slice(0, 120) || "movie";
+
+  if (hash || rawUrl) {
+    const qs = new URLSearchParams({ name: cleanFileName });
+    if (hash) qs.set("hash", hash);
+    if (rawUrl) qs.set("url", rawUrl);
+
+    try {
+      const res = await fetch(`/api/torrent-file?${qs.toString()}`, {
+        signal: AbortSignal.timeout(12000),
+      });
+      if (res.ok) {
+        const blob = await res.blob();
+        const blobUrl = window.URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = blobUrl;
+        a.download = `${cleanFileName}.torrent`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.setTimeout(() => window.URL.revokeObjectURL(blobUrl), 1500);
+        return { ok: true, fallbackMagnetCopied: false };
+      }
+    } catch {
+      // Fall through to magnet clipboard fallback
+    }
+  }
+
+  const magnet = resolveMagnetUri(torrent, fallbackTitle);
+  if (magnet && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(magnet);
+      return { ok: false, fallbackMagnetCopied: true };
+    } catch {
+      // Ignore clipboard failure
+    }
+  }
+  return { ok: false, fallbackMagnetCopied: false };
+}
+
+export async function triggerMagnetOpen(
+  torrent: TorrentInfo,
+  fallbackTitle = "movie"
+): Promise<{ opened: boolean; copied: boolean }> {
+  const magnet = resolveMagnetUri(torrent, fallbackTitle);
+  if (!magnet) return { opened: false, copied: false };
+
+  let opened = false;
+  try {
+    const link = document.createElement("a");
+    link.href = magnet;
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    opened = true;
+  } catch {
+    try {
+      window.location.assign(magnet);
+      opened = true;
+    } catch {
+      opened = false;
+    }
+  }
+
+  let copied = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(magnet);
+      copied = true;
+    }
+  } catch {
+    // Ignore clipboard errors
+  }
+
+  return { opened, copied };
+}

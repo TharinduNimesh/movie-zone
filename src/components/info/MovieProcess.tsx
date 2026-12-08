@@ -6,6 +6,9 @@ import {
   calculateTrustScore,
   sortTorrents,
   isExactMatch,
+  downloadTorrentFile,
+  triggerMagnetOpen,
+  resolveMagnetUri,
 } from "../../utils/torrentUtils";
 import {
   ytsMovieCache,
@@ -304,30 +307,22 @@ export const MovieProcess = React.memo(
 
     const handleTorrentDownload = useCallback(
       async (torrent: TorrentInfo) => {
-        if (!torrent.download_url) return;
-        const hashKey = torrent.hash || torrent.infoHash || torrent.download_url;
+        const hashKey =
+          torrent.hash || torrent.infoHash || torrent.download_url || torrent.quality;
         setDownloadingHash(hashKey);
         try {
-          const response = await fetch(torrent.download_url, {
-            signal: AbortSignal.timeout(8000),
-          });
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          const blob = await response.blob();
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement("a");
-          a.href = url;
-          a.download = `${ytsMovie?.title_long || content?.title || "movie"}-${
-            torrent.quality
-          }.torrent`;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          window.URL.revokeObjectURL(url);
-          toast.success(`Downloading ${torrent.quality} .torrent file`);
-        } catch {
-          // Seamless fallback when direct blob fetch is blocked by CORS
-          window.open(torrent.download_url, "_blank", "noopener,noreferrer");
-          toast.success("Opened direct .torrent download");
+          const title = ytsMovie?.title_long || content?.title || "movie";
+          const res = await downloadTorrentFile(torrent, title);
+          if (res.ok) {
+            toast.success(`Downloading ${torrent.quality || "HD"} .torrent file`);
+          } else if (res.fallbackMagnetCopied) {
+            toast.success(
+              ".torrent not cached — magnet link copied! Paste in your torrent app.",
+              { duration: 4500 }
+            );
+          } else {
+            toast.error("Could not download .torrent file for this release");
+          }
         } finally {
           setDownloadingHash(null);
         }
@@ -336,32 +331,29 @@ export const MovieProcess = React.memo(
     );
 
     const handleMagnetDownload = useCallback(
-      (torrent: TorrentInfo) => {
-        const hash = torrent.hash || torrent.infoHash;
-        const magnet =
-          torrent.magnetLink ||
-          (hash
-            ? buildMagnetUrl(hash, ytsMovie?.title_long || content?.title || "")
-            : "");
-        if (!magnet) return;
-        const link = document.createElement("a");
-        link.href = magnet;
-        link.rel = "noopener noreferrer";
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
+      async (torrent: TorrentInfo) => {
+        const title = ytsMovie?.title_long || content?.title || "movie";
+        const { opened, copied } = await triggerMagnetOpen(torrent, title);
+        if (!opened && !copied) {
+          toast.error("Magnet link is unavailable for this release");
+          return;
+        }
+        toast.success(
+          copied
+            ? "Opening torrent app... (Magnet link also copied!)"
+            : "Opening torrent app...",
+          { duration: 4000 }
+        );
       },
       [ytsMovie?.title_long, content?.title]
     );
 
     const handleCopyMagnet = useCallback(
       async (torrent: TorrentInfo) => {
-        const hash = torrent.hash || torrent.infoHash;
-        const magnet =
-          torrent.magnetLink ||
-          (hash
-            ? buildMagnetUrl(hash, ytsMovie?.title_long || content?.title || "")
-            : "");
+        const magnet = resolveMagnetUri(
+          torrent,
+          ytsMovie?.title_long || content?.title || ""
+        );
         if (!magnet) return;
         try {
           await navigator.clipboard.writeText(magnet);

@@ -24,6 +24,9 @@ import { useVideoModal } from "@/context/VideoModalContext";
 import {
   formatTorrentQuality,
   getTorrentHealth,
+  downloadTorrentFile,
+  triggerMagnetOpen,
+  resolveMagnetUri,
 } from "@/utils/torrentUtils";
 import { isLowRamOrReducedMotion } from "../../utils/downloadCache";
 import { preconnectOrigin } from "../../utils/streamPreconnect";
@@ -67,6 +70,7 @@ const EpisodeItem: React.FC<EpisodeItemProps> = ({
   const [showSourceDropdown, setShowSourceDropdown] = useState(false);
   const [thumbLoaded, setThumbLoaded] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const sourceRef = useRef<HTMLDivElement>(null);
   const copyTimerRef = useRef<number | null>(null);
   const { openModal } = useVideoModal();
@@ -146,6 +150,54 @@ const EpisodeItem: React.FC<EpisodeItemProps> = ({
     } catch {
       toast.error("Couldn't copy magnet link");
     }
+  };
+
+  const handleEpisodeTorrentDownload = async (
+    torrent: TorrentInfo,
+    key: string
+  ) => {
+    setDownloadingKey(key);
+    try {
+      const epLabel = `S${String(episode.season_number).padStart(2, "0")}E${String(
+        episode.episode_number
+      ).padStart(2, "0")}`;
+      const res = await downloadTorrentFile(
+        torrent,
+        `${showTitle || "Series"} ${epLabel}`
+      );
+      if (res.ok) {
+        toast.success(`Downloading ${torrent.quality || "HD"} .torrent file`);
+      } else if (res.fallbackMagnetCopied) {
+        toast.success(
+          ".torrent not cached — magnet link copied! Paste in your torrent app.",
+          { duration: 4500 }
+        );
+      } else {
+        toast.error("Could not download .torrent file");
+      }
+    } finally {
+      setDownloadingKey((prev) => (prev === key ? null : prev));
+    }
+  };
+
+  const handleEpisodeMagnetOpen = async (torrent: TorrentInfo) => {
+    const epLabel = `S${String(episode.season_number).padStart(2, "0")}E${String(
+      episode.episode_number
+    ).padStart(2, "0")}`;
+    const { opened, copied } = await triggerMagnetOpen(
+      torrent,
+      `${showTitle || "Series"} ${epLabel}`
+    );
+    if (!opened && !copied) {
+      toast.error("Magnet link is unavailable");
+      return;
+    }
+    toast.success(
+      copied
+        ? "Opening torrent app... (Magnet link also copied!)"
+        : "Opening torrent app...",
+      { duration: 4000 }
+    );
   };
 
   const epNum = String(episode.episode_number).padStart(2, "0");
@@ -436,32 +488,42 @@ const EpisodeItem: React.FC<EpisodeItemProps> = ({
                       </div>
 
                       <div className="flex items-center gap-2 w-full sm:w-auto">
-                        {torrent.download_url && (
-                          <a
-                            href={torrent.download_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="glass-chip inline-flex items-center justify-center gap-2 rounded-full font-semibold text-white hover:bg-white/15 active:scale-[0.97] transition-all flex-1 sm:flex-initial px-3.5 py-2 text-xs sm:text-sm"
+                        {(torrent.download_url || torrent.hash || torrent.infoHash) && (
+                          <button
+                            type="button"
+                            disabled={downloadingKey === itemKey}
+                            onClick={() =>
+                              handleEpisodeTorrentDownload(torrent, itemKey)
+                            }
+                            className="glass-chip inline-flex items-center justify-center gap-2 rounded-full font-semibold text-white hover:bg-white/15 active:scale-[0.97] transition-all flex-1 sm:flex-initial px-3.5 py-2 text-xs sm:text-sm disabled:opacity-70"
                           >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>.torrent</span>
-                          </a>
+                            {downloadingKey === itemKey ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Download className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {downloadingKey === itemKey
+                                ? "Saving..."
+                                : ".torrent"}
+                            </span>
+                          </button>
                         )}
-                        {torrent.magnetLink && (
+                        {(torrent.magnetLink || torrent.hash || torrent.infoHash) && (
                           <>
-                            <a
-                              href={torrent.magnetLink}
-                              rel="noopener noreferrer"
+                            <button
+                              type="button"
+                              onClick={() => handleEpisodeMagnetOpen(torrent)}
                               className="btn-primary flex-1 sm:flex-initial px-4 py-2 text-xs sm:text-sm"
                             >
                               <Magnet className="w-3.5 h-3.5" />
                               <span>Magnet Link</span>
-                            </a>
+                            </button>
                             <button
                               type="button"
                               onClick={() =>
                                 handleCopyMagnet(
-                                  torrent.magnetLink,
+                                  resolveMagnetUri(torrent, showTitle),
                                   itemKey
                                 )
                               }

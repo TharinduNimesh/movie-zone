@@ -8,7 +8,9 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "server": "node server/index.mjs"
+    "server": "node server/index.mjs",
+    "autopost": "node scripts/tmdb-autopost.mjs",
+    "autopost:dry": "node scripts/tmdb-autopost.mjs --dry-run"
   },
   "dependencies": {
     "@consumet/extensions": "^1.8.8",

@@ -123,7 +123,10 @@ export const TorrentItem: React.FC<TorrentItemProps> = React.memo(
           <button
             type="button"
             onClick={() => onDownload(torrent)}
-            disabled={isDownloading}
+            disabled={
+              isDownloading ||
+              (!torrent.download_url && !torrent.hash && !torrent.infoHash)
+            }
             className="btn-primary flex-1 md:flex-initial px-4 py-2 text-xs sm:text-sm disabled:opacity-70"
             title="Download .torrent file"
           >

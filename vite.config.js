@@ -1308,8 +1308,123 @@ function translateSubDevPlugin() {
         },
     };
 }
+function torrentFileDevPlugin() {
+    var sanitizeFileName = function (raw) {
+        var cleaned = raw
+            .replace(/[<>:"/\\|?*\x00-\x1F]/g, ' ')
+            .replace(/\s+/g, '.')
+            .replace(/\.+/g, '.')
+            .replace(/^\.+|\.+$/g, '')
+            .slice(0, 120);
+        return cleaned || 'movie';
+    };
+    var buildCandidateUrls = function (rawUrl, rawHash) {
+        var urls = [];
+        var seen = new Set();
+        var add = function (u) {
+            if (u && /^https?:\/\//i.test(u) && !seen.has(u)) {
+                seen.add(u);
+                urls.push(u);
+            }
+        };
+        var hash = rawHash.trim();
+        if (!/^[a-fA-F0-9]{32,40}$/.test(hash)) {
+            var match = rawUrl.match(/([a-fA-F0-9]{40})/);
+            if (match)
+                hash = match[1];
+        }
+        if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
+            add(rawUrl);
+            var ytsMatch = rawUrl.match(/\/torrent\/download\/([a-fA-F0-9]{32,40})/i);
+            if (ytsMatch) {
+                add("https://yts.ag/torrent/download/".concat(ytsMatch[1]));
+                add("https://yts.lt/torrent/download/".concat(ytsMatch[1]));
+                add("https://yts.rs/torrent/download/".concat(ytsMatch[1]));
+            }
+        }
+        if (/^[a-fA-F0-9]{32,40}$/.test(hash)) {
+            add("https://itorrents.org/torrent/".concat(hash.toUpperCase(), ".torrent"));
+            add("https://yts.ag/torrent/download/".concat(hash.toUpperCase()));
+            add("https://yts.lt/torrent/download/".concat(hash.toUpperCase()));
+        }
+        return urls;
+    };
+    return {
+        name: 'torrent-file-dev-middleware',
+        configureServer: function (server) {
+            var _this = this;
+            server.middlewares.use('/api/torrent-file', function (req, res) { return __awaiter(_this, void 0, void 0, function () {
+                var parsed, rawUrl, rawHash, rawName, candidates, _i, candidates_1, target, upstream, buf, _a, _b, fileName, _c;
+                return __generator(this, function (_d) {
+                    switch (_d.label) {
+                        case 0:
+                            res.setHeader('Access-Control-Allow-Origin', '*');
+                            if (req.method === 'OPTIONS') {
+                                res.statusCode = 204;
+                                res.end();
+                                return [2 /*return*/];
+                            }
+                            parsed = new URL(req.url || '', 'http://localhost');
+                            rawUrl = (parsed.searchParams.get('url') || '').trim();
+                            rawHash = (parsed.searchParams.get('hash') || '').trim();
+                            rawName = (parsed.searchParams.get('name') || 'movie').trim();
+                            candidates = buildCandidateUrls(rawUrl, rawHash);
+                            if (candidates.length === 0) {
+                                res.statusCode = 400;
+                                res.setHeader('Content-Type', 'application/json; charset=utf-8');
+                                res.end(JSON.stringify({ error: 'Missing valid torrent url or hash' }));
+                                return [2 /*return*/];
+                            }
+                            _i = 0, candidates_1 = candidates;
+                            _d.label = 1;
+                        case 1:
+                            if (!(_i < candidates_1.length)) return [3 /*break*/, 7];
+                            target = candidates_1[_i];
+                            _d.label = 2;
+                        case 2:
+                            _d.trys.push([2, 5, , 6]);
+                            return [4 /*yield*/, fetch(target, {
+                                    headers: {
+                                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+                                        Accept: 'application/x-bittorrent, application/octet-stream, */*',
+                                    },
+                                    signal: AbortSignal.timeout(8000),
+                                })];
+                        case 3:
+                            upstream = _d.sent();
+                            if (!upstream.ok)
+                                return [3 /*break*/, 6];
+                            _b = (_a = Buffer).from;
+                            return [4 /*yield*/, upstream.arrayBuffer()];
+                        case 4:
+                            buf = _b.apply(_a, [_d.sent()]);
+                            if (buf.length < 100 || buf[0] !== 0x64)
+                                return [3 /*break*/, 6];
+                            fileName = "".concat(sanitizeFileName(rawName), ".torrent");
+                            res.statusCode = 200;
+                            res.setHeader('Content-Type', 'application/x-bittorrent');
+                            res.setHeader('Content-Disposition', "attachment; filename=\"".concat(fileName, "\""));
+                            res.end(buf);
+                            return [2 /*return*/];
+                        case 5:
+                            _c = _d.sent();
+                            return [3 /*break*/, 6];
+                        case 6:
+                            _i++;
+                            return [3 /*break*/, 1];
+                        case 7:
+                            res.statusCode = 404;
+                            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+                            res.end(JSON.stringify({ error: 'Torrent file not cached on mirrors' }));
+                            return [2 /*return*/];
+                    }
+                });
+            }); });
+        },
+    };
+}
 export default defineConfig({
-    plugins: [react(), imdbVideoDevPlugin(), hlsProxyDevPlugin(), mediaDevPlugin(), magnetsDevPlugin(), streamsDevPlugin(), translateSubDevPlugin()],
+    plugins: [react(), imdbVideoDevPlugin(), hlsProxyDevPlugin(), mediaDevPlugin(), magnetsDevPlugin(), streamsDevPlugin(), translateSubDevPlugin(), torrentFileDevPlugin()],
     resolve: {
         alias: {
             '@': path.resolve(__dirname, './src'),
