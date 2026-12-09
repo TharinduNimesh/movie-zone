@@ -9,6 +9,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "server": "node server/index.mjs",
+    "build:providers": "npm --prefix packages/newproviders run build",
     "autopost": "node scripts/tmdb-autopost.mjs",
     "autopost:dry": "node scripts/tmdb-autopost.mjs --dry-run"
   },
@@ -22,7 +23,7 @@
     "@headlessui/react": "^2.2.0",
     "@heroicons/react": "^2.2.0",
     "@mui/material": "^6.1.8",
-    "@mzazimhenga/providers": "^3.1.2",
+    "@mzazimhenga/providers": "file:./packages/newproviders",
     "@types/google-translate-api": "^2.3.5",
     "@types/hls.js": "^1.0.0",
     "@types/node": "^22.10.0",

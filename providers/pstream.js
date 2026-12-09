@@ -23,14 +23,31 @@ function formatLanguageLabel(codeOrName) {
   return raw;
 }
 
+const fetchWithTimeout = (url, opts = {}) => {
+  const timeoutSignal = AbortSignal.timeout(12000);
+  const signal = opts.signal
+    ? AbortSignal.any([opts.signal, timeoutSignal])
+    : timeoutSignal;
+  return fetch(url, { ...opts, signal });
+};
+
 const providersInstance = makeProviders({
-  fetcher: makeStandardFetcher(fetch),
+  fetcher: makeStandardFetcher(fetchWithTimeout),
   target: targets.ANY,
   consistentIpForRequests: true,
 });
 
+export function listActiveProviders() {
+  return providersInstance.listSources().map((s) => ({
+    id: s.id,
+    name: s.name,
+    rank: s.rank,
+  }));
+}
+
 export async function extractPStream({
   tmdbId,
+  imdbId,
   title,
   releaseYear,
   type = "movie",
@@ -48,6 +65,7 @@ export async function extractPStream({
           title: String(title),
           releaseYear: yearNum,
           tmdbId: String(tmdbId),
+          ...(imdbId ? { imdbId: String(imdbId) } : {}),
           season: { number: Number(season || 1), tmdbId: "" },
           episode: { number: Number(episode || 1), tmdbId: "" },
         }
@@ -56,6 +74,7 @@ export async function extractPStream({
           title: String(title),
           releaseYear: yearNum,
           tmdbId: String(tmdbId),
+          ...(imdbId ? { imdbId: String(imdbId) } : {}),
         };
 
   const out = await providersInstance.runAll({ media });
