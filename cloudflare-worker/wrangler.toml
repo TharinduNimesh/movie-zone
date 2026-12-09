@@ -1,0 +1,3 @@
+name = "movie-zone-hls-proxy"
+main = "hls-proxy.js"
+compatibility_date = "2026-01-01"

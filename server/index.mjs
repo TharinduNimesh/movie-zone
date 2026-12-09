@@ -41,7 +41,14 @@ function getPublicBaseUrl(req) {
   return `${proto}://${host}`;
 }
 
-function buildHlsProxyUrl(baseUrl, targetUrl, referer, origin, extraHeaders) {
+function getHlsProxyEndpoint(req) {
+  if (process.env.HLS_PROXY_URL) {
+    return process.env.HLS_PROXY_URL.replace(/\/+$/, "");
+  }
+  return `${getPublicBaseUrl(req)}/api/hls-proxy`;
+}
+
+function buildHlsProxyUrl(proxyEndpoint, targetUrl, referer, origin, extraHeaders) {
   const qs = new URLSearchParams({ url: targetUrl });
   const merged = { ...(extraHeaders || {}) };
   if (referer && !merged.Referer && !merged.referer) merged.Referer = referer;
@@ -49,7 +56,7 @@ function buildHlsProxyUrl(baseUrl, targetUrl, referer, origin, extraHeaders) {
   if (Object.keys(merged).length > 0) {
     qs.set("h", Buffer.from(JSON.stringify(merged), "utf8").toString("base64url"));
   }
-  return `${baseUrl}/api/hls-proxy?${qs.toString()}`;
+  return `${proxyEndpoint}?${qs.toString()}`;
 }
 
 function rewriteM3u8Playlist(proxyBase, body, upstreamBaseUrl, extraHeaders) {
@@ -225,7 +232,7 @@ app.get("/api/hls-proxy", async (req, res) => {
 
     if (isPlaylist) {
       const text = await upstream.text();
-      const proxyBase = getPublicBaseUrl(req);
+      const proxyBase = getHlsProxyEndpoint(req);
       const rewritten = text.trimStart().startsWith("#EXTM3U")
         ? rewriteM3u8Playlist(proxyBase, text, upstream.url || targetUrl, extraHeaders)
         : text;
@@ -292,7 +299,7 @@ app.get("/api/media/:type/:id", async (req, res) => {
       return;
     }
 
-    const proxyBase = getPublicBaseUrl(req);
+    const proxyBase = getHlsProxyEndpoint(req);
     const sources = [];
     const subtitles = [];
     const seenSubs = new Set();
