@@ -3,6 +3,8 @@ FROM node:20-bookworm-slim
 WORKDIR /app
 
 COPY package.json package-lock.json ./
+COPY packages/newproviders/package.json ./packages/newproviders/package.json
+COPY packages/newproviders/lib ./packages/newproviders/lib
 RUN npm ci --omit=dev && npx playwright install --with-deps chromium
 
 COPY providers ./providers
