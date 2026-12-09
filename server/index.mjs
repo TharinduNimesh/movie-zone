@@ -77,21 +77,47 @@ function rewriteM3u8Playlist(proxyBase, body, upstreamBaseUrl, extraHeaders) {
 
 async function isStreamReachable(targetUrl, extraHeaders) {
   try {
-    const hdrs = { ...(extraHeaders || {}), Range: "bytes=0-1" };
-    const r = await fetch(targetUrl, {
+    const isPlaylist = /\.m3u8(\?|$)/i.test(targetUrl);
+    const baseHeaders = { ...(extraHeaders || {}) };
+    const hdrs = isPlaylist ? baseHeaders : { ...baseHeaders, Range: "bytes=0-1" };
+
+    let r = await fetch(targetUrl, {
       headers: hdrs,
-      signal: AbortSignal.timeout(3500),
+      signal: AbortSignal.timeout(4000),
     });
     if (r.body) await r.body.cancel().catch(() => {});
     if (r.status === 200 || r.status === 206) return true;
-    if (r.status === 403 && !hdrs["User-Agent"] && !hdrs["user-agent"]) {
-      const r2 = await fetch(targetUrl, {
-        headers: { "User-Agent": DEFAULT_UA, Accept: "*/*", ...hdrs },
-        signal: AbortSignal.timeout(3500),
+
+    if (r.status === 428) {
+      const minimal = {};
+      if (!isPlaylist) minimal.Range = "bytes=0-1";
+      if (baseHeaders.Cookie) minimal.Cookie = baseHeaders.Cookie;
+      r = await fetch(targetUrl, {
+        headers: minimal,
+        signal: AbortSignal.timeout(4000),
       });
-      if (r2.body) await r2.body.cancel().catch(() => {});
-      return r2.status === 200 || r2.status === 206;
+      if (r.body) await r.body.cancel().catch(() => {});
+      return r.status === 200 || r.status === 206;
     }
+
+    if (r.status === 403 && !hdrs["User-Agent"] && !hdrs["user-agent"]) {
+      r = await fetch(targetUrl, {
+        headers: { "User-Agent": DEFAULT_UA, Accept: "*/*", ...hdrs },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (r.body) await r.body.cancel().catch(() => {});
+      return r.status === 200 || r.status === 206;
+    }
+
+    if (!isPlaylist && (r.status === 400 || r.status === 405 || r.status === 416 || r.status === 501)) {
+      r = await fetch(targetUrl, {
+        headers: baseHeaders,
+        signal: AbortSignal.timeout(4000),
+      });
+      if (r.body) await r.body.cancel().catch(() => {});
+      return r.status === 200 || r.status === 206;
+    }
+
     return false;
   } catch {
     return false;

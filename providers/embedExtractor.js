@@ -1,6 +1,17 @@
 // providers/embedExtractor.js
 import { chromium } from "playwright";
 
+const DEAD_STREAM_HOSTS = /(^|\.)fzmovies\.cms$/i;
+
+function isKnownDeadStreamUrl(rawUrl) {
+  try {
+    const host = new URL(rawUrl).hostname;
+    return DEAD_STREAM_HOSTS.test(host);
+  } catch {
+    return true;
+  }
+}
+
 export async function extractM3u8FromEmbed(embedUrl) {
   const browser = await chromium.launch({
     headless: true,
@@ -121,9 +132,13 @@ export async function extractM3u8FromEmbed(embedUrl) {
             }
           }
 
-          if (parsedSources.length > 0) {
-            foundStream = parsedSources[0];
-            extraSources = parsedSources;
+          const validSources = parsedSources.filter(
+            (s) => s?.url && !isKnownDeadStreamUrl(s.url)
+          );
+
+          if (validSources.length > 0) {
+            foundStream = validSources[0];
+            extraSources = validSources;
             return;
           }
         }
@@ -141,7 +156,7 @@ export async function extractM3u8FromEmbed(embedUrl) {
       /\.mp4(\?|$)/i.test(url) ||
       (resType === "media" && !url.startsWith("blob:"));
 
-    if (!foundStream && (isHls || isMp4)) {
+    if (!foundStream && (isHls || isMp4) && !isKnownDeadStreamUrl(url)) {
       foundStream = {
         url,
         type: isHls ? "hls" : "mp4",
