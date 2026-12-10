@@ -26,6 +26,15 @@ import {
   translateSubtitleTrack,
 } from "../../utils/subtitleTranslator";
 
+// iPhone / iPod / iPad (incl. iPadOS 13+ which reports as "Macintosh" with touch)
+function isAppleMobileSafari(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  const isIOSDevice = /iPad|iPhone|iPod/.test(ua);
+  const isIPadOS = /Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1;
+  return isIOSDevice || isIPadOS;
+}
+
 interface QualityLevel {
   index: number; // -1 for Auto
   label: string;
@@ -663,6 +672,24 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         video.removeEventListener("error", onError);
       };
     };
+
+    // iOS / iPadOS Safari: always use native HLS. Since iOS 17.1 hls.js reports
+    // isSupported() via ManagedMediaSource, but JS-side remuxing + AES segment
+    // decryption on iPhone causes heavy stutter/lag. Native AVPlayer HLS is
+    // hardware-accelerated and far smoother.
+    if (isAppleMobileSafari() && video.canPlayType("application/vnd.apple.mpegurl")) {
+      attachNativeHls();
+      return () => {
+        cancelled = true;
+        if (resumeToastTimer !== null) window.clearTimeout(resumeToastTimer);
+        video.removeEventListener("loadedmetadata", onCanResume);
+        video.removeEventListener("durationchange", onCanResume);
+        video.removeEventListener("canplay", onCanResume);
+        nativeCleanup?.();
+        video.removeAttribute("src");
+        video.load();
+      };
+    }
 
     (async () => {
       try {
@@ -1662,6 +1689,15 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
           line-height: 1.4;
           white-space: pre-line;
+        }
+        /* iOS Safari: backdrop-filter blur layered over a playing <video> is
+           extremely GPU-expensive and causes frame drops / lag. Disable it
+           on iOS only (-webkit-touch-callout is iOS-Safari-exclusive). */
+        @supports (-webkit-touch-callout: none) {
+          .mz-player-container [class*="backdrop-blur"] {
+            -webkit-backdrop-filter: none !important;
+            backdrop-filter: none !important;
+          }
         }
         .mz-player-container:fullscreen,
         .mz-player-container:-webkit-full-screen {

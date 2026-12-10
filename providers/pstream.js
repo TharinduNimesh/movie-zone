@@ -144,6 +144,9 @@ export async function extractPStream({
 
   return {
     sourceId: out.sourceId || "pstream",
+    // IP-locked streams (e.g. LookMovie) only play from the same IP that
+    // extracted them, so they must be proxied by this server, not a CDN worker.
+    ipLocked: Array.isArray(stream.flags) && stream.flags.includes("ip-locked"),
     sources,
     subtitles,
   };

@@ -41,6 +41,10 @@ function getPublicBaseUrl(req) {
   return `${proto}://${host}`;
 }
 
+function getSelfProxyEndpoint(req) {
+  return `${getPublicBaseUrl(req)}/api/hls-proxy`;
+}
+
 function getHlsProxyEndpoint(req) {
   if (process.env.HLS_PROXY_URL) {
     return process.env.HLS_PROXY_URL.replace(/\/+$/, "");
@@ -232,7 +236,9 @@ app.get("/api/hls-proxy", async (req, res) => {
 
     if (isPlaylist) {
       const text = await upstream.text();
-      const proxyBase = getHlsProxyEndpoint(req);
+      // Keep segments on THIS server: if a playlist is proxied here it is
+      // IP-locked, and its segments are locked to this server's IP too.
+      const proxyBase = getSelfProxyEndpoint(req);
       const rewritten = text.trimStart().startsWith("#EXTM3U")
         ? rewriteM3u8Playlist(proxyBase, text, upstream.url || targetUrl, extraHeaders)
         : text;
@@ -300,6 +306,7 @@ app.get("/api/media/:type/:id", async (req, res) => {
     }
 
     const proxyBase = getHlsProxyEndpoint(req);
+    const selfProxyBase = getSelfProxyEndpoint(req);
     const sources = [];
     const subtitles = [];
     const seenSubs = new Set();
@@ -325,12 +332,15 @@ app.get("/api/media/:type/:id", async (req, res) => {
     const [pstreamRes, embedRes] = await Promise.all([pstreamTask, embedTask]);
 
     if (pstreamRes?.sources?.length) {
+      // IP-locked streams return "WRONG HASH" from any other IP (incl. the
+      // Cloudflare Worker), so they must be proxied by this server.
+      const pstreamProxyBase = pstreamRes.ipLocked ? selfProxyBase : proxyBase;
       pstreamRes.sources.forEach((item, idx) => {
         sources.push({
           id: `pstream-${pstreamRes.sourceId}-${idx + 1}`,
           provider: "direct-1",
           label: `Direct 1 (${item.quality})`,
-          url: buildHlsProxyUrl(proxyBase, item.url, undefined, undefined, item.headers),
+          url: buildHlsProxyUrl(pstreamProxyBase, item.url, undefined, undefined, item.headers),
           format: item.type,
           quality: item.quality,
         });
@@ -341,7 +351,7 @@ app.get("/api/media/:type/:id", async (req, res) => {
         subtitles.push({
           lang: sub.lang,
           label: sub.label,
-          url: buildHlsProxyUrl(proxyBase, sub.url),
+          url: buildHlsProxyUrl(pstreamProxyBase, sub.url),
         });
       });
     }
